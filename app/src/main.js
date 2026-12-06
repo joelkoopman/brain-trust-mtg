@@ -61,7 +61,7 @@ function Lobby({ user }) {
       ${games.map(g => html`<a class="game-row" href=${'#g-' + g.id}>
         <b>${g.name}</b><span class=${'status ' + g.status}>${{ lobby: 'Seating', playing: 'In progress', over: 'Finished' }[g.status] || g.status}</span>
         <span>${g.players || ''}</span><span>${g.status === 'over' && g.winnerName ? '♛ ' + g.winnerName : ''}</span><small>${new Date(g.created).toLocaleDateString()}</small>
-        ${(g.host === user.uid || user.admin) && g.status !== 'playing' ? html`<button class="btn small ghost" onClick=${e => { e.preventDefault(); if (confirm('Delete this table?')) net.deleteGame(g.id); }}>Delete</button>` : ''}
+        <button class="btn small ghost" title="Delete this table for everyone" onClick=${e => { e.preventDefault(); e.stopPropagation(); if (confirm(g.status === 'playing' ? 'Delete this table? The game in progress is lost for everyone.' : 'Delete this table?')) net.deleteGame(g.id); }}>Delete</button>
       </a>`)}
     </section>
   </main>`;
@@ -153,6 +153,6 @@ function Admin() {
   const db = await fetch('carddb.json').then(r => r.json());
   setDB(db);
   await initNet();
-  window.__bt = { ui, getG, net, suggestions };
+  window.__bt = { ui, getG, net, suggestions, cardType: c => (DB.cards[c.name] || {}).type || '' };
   render(html`<${App} />`, document.getElementById('app'));
 })();

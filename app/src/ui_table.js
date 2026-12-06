@@ -1,6 +1,6 @@
 // The game table: top bar, seats, battlefield, hand, stack, combat, log, overlays.
 import { useState, useEffect, useRef, useLayoutEffect, useMemo } from 'preact/hooks';
-import { html, Card, CardImg, Preview, Menu, openMenu, PickBanner, pickClick, isPicked, pick, openDialog, closeDialog, SEAT_COLORS, DECK_ACCENT, blip, richText, manaText } from './ui_parts.js';
+import { html, Card, CardImg, Preview, Menu, openMenu, PickBanner, pickClick, isPicked, pick, openDialog, closeDialog, SEAT_COLORS, DECK_ACCENT, blip, richText, manaText, hover, unhover } from './ui_parts.js';
 import { ui, useStore } from './store.js';
 import { Dialogs, setG, startCast, playLand, activate, tapForMana, keywordAbility, openSearch, dealDamageFrom } from './ui_dialogs.js';
 import { def, DB, isType, isPermanentCard, shortName, activatedAbilities, manaAbilities, parseCost } from './cards.js';
@@ -81,6 +81,30 @@ async function doWalkBack() {
   toast('Undid: ' + (d.length > 60 ? d.slice(0, 58) + '…' : d));
 }
 export function openRewind() { openDialog('rewind'); }
+function restartTable() { openDialog('confirm', { title: 'Restart this table?', text: 'Everyone goes back to seating with the same seats and decks. This game is thrown away and nothing goes in the records.', ok: 'Restart', danger: true, onOk: () => G.restart() }); }
+function cancelGame() { openDialog('confirm', { title: 'Cancel this game?', text: 'The game and its table are deleted for everyone. Nothing goes in the records.', ok: 'Cancel game', danger: true, onOk: async () => { await G.cancel(); location.hash = ''; } }); }
+
+// ---------------------------------------------------------------- your own card order (hand and battlefield; only on your screen)
+let ORD = { g: null, o: {} };
+function ordersAll() { if (ORD.g !== G.id) { let o = {}; try { o = JSON.parse(localStorage.getItem('bt-order-' + G.id) || '{}'); } catch (e) { } ORD = { g: G.id, o }; } return ORD.o; }
+function applyOrder(ids, k) { const ord = ordersAll()[k] || []; const pos = new Map(ord.map((x, i) => [x, i])); const at = x => pos.has(x) ? pos.get(x) : 1e6 + ids.indexOf(x); return ids.slice().sort((a, b) => at(a) - at(b)); }
+function dropReorder(k, ids, moving, targetId, after) {
+  const cur = applyOrder(ids, k).filter(x => !moving.includes(x));
+  let i = cur.indexOf(targetId); if (i < 0) return; if (after) i++;
+  cur.splice(i, 0, ...moving);
+  ORD.o = { ...ordersAll(), [k]: cur.slice(-200) };
+  try { localStorage.setItem('bt-order-' + G.id, JSON.stringify(ORD.o)); } catch (e) { }
+  ui.set({ ordersV: (ui.get().ordersV || 0) + 1, dragging: null, dropOver: null });
+}
+function dragProps(k, ids, iid, group) {
+  return {
+    draggable: true,
+    onDragStart: e => { try { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', iid); } catch (x) { } ui.set({ dragging: { k, iids: group || [iid] }, preview: null, menu: null }); },
+    onDragOver: e => { const d = ui.get().dragging; if (d && d.k === k) { e.preventDefault(); if (ui.get().dropOver !== iid) ui.set({ dropOver: iid }); } },
+    onDrop: e => { e.preventDefault(); const d = ui.get().dragging; if (!d || d.k !== k || d.iids.includes(iid)) return ui.set({ dragging: null, dropOver: null }); const r = e.currentTarget.getBoundingClientRect(); dropReorder(k, ids, d.iids, iid, e.clientX > r.left + r.width / 2); },
+    onDragEnd: () => ui.set({ dragging: null, dropOver: null }),
+  };
+}
 
 // ---------------------------------------------------------------- top bar
 const PHASE_GROUPS = [['Beginning', ['untap', 'upkeep', 'draw']], ['Main 1', ['main1']], ['Combat', ['combat', 'attackers', 'blockers', 'damage', 'endcombat']], ['Main 2', ['main2']], ['End', ['end', 'cleanup']]];
@@ -97,6 +121,8 @@ function TopBar({ st, me, meta, onLeave }) {
     st.stack.length ? { label: 'Force-resolve top of stack', hint: 'Resolve without waiting for everyone', onClick: () => send({ t: 'forceResolve' }) } : null,
     { label: 'Report a problem…', onClick: () => openDialog('report') },
     { label: 'Call the game / declare winner…', onClick: () => openDialog('winner') },
+    { label: 'Restart this table…', hint: 'Back to seating with the same seats', onClick: restartTable },
+    { label: 'Cancel game & delete table…', danger: true, onClick: cancelGame },
     me >= 0 && !st.players[me]?.lost ? { label: 'Concede', danger: true, onClick: () => openDialog('confirm', { title: 'Concede?', text: 'You leave the game and your cards are removed.', ok: 'Concede', danger: true, onOk: () => send({ t: 'concede' }) }) } : null,
     { sep: true },
     { label: (u.sound ? 'Turn sound off' : 'Turn sound on'), onClick: () => { localStorage.setItem('bt-sound', u.sound ? '0' : '1'); ui.set({ sound: !u.sound }); } },
@@ -210,6 +236,9 @@ function groupKey(st, c) {
 }
 function Row({ cards, st, me, hosts, size, cls, group }) {
   const out = []; const idx = {};
+  const mineRow = cards.length && cards[0].ctrl === me;
+  const okey = 'bf:' + cls;
+  if (mineRow) { const ord = applyOrder(cards.map(c => c.iid), okey); cards = ord.map(i => st.cards[i]).filter(Boolean); }
   for (const c of cards) {
     const k = group && !hosts[c.iid] ? groupKey(st, c) : null;
     if (k && idx[k] != null) { out[idx[k]].n++; out[idx[k]].ids.push(c.iid); continue; }
@@ -220,7 +249,8 @@ function Row({ cards, st, me, hosts, size, cls, group }) {
   return html`<div class=${'row ' + cls}>${out.map(({ c, n, ids }) => {
     const att = hosts[c.iid] || [];
     const label = c.attacking != null ? '→ ' + st.players[c.attacking]?.name : c.blocking && st.cards[c.blocking] ? 'blocks ' + shortName(def(st.cards[c.blocking]).name) : pendingLabel(st, c, me);
-    return html`<div class=${'host' + (att.length ? ' has-att' : '')} style=${{ '--att': att.length }} key=${c.iid}>
+    const dp = mineRow ? dragProps(okey, cards.map(x => x.iid), c.iid, ids) : {};
+    return html`<div class=${'host' + (att.length ? ' has-att' : '') + (ui.get().dropOver === c.iid ? ' drop-over' : '')} style=${{ '--att': att.length }} key=${c.iid} ...${dp}>
       ${att.map((a, k) => html`<div class="att" style=${{ '--k': k }}><${Card} st=${st} c=${a} size=${size} onClick=${(e, x) => onCardClick(e, x, st, me)} extraClass=${isPicked('card', a.iid) ? 'picked' : ''} /></div>`)}
       <${Card} st=${st} c=${c} size=${size} group=${n} label=${label} onClick=${(e, x) => onCardClick(e, x, st, me, ids)} extraClass=${[isPicked('card', c.iid) && 'picked', isAttackPick(c) && 'atk-pick', isBlockPick(c) && 'blk-pick', ui.get().pendingBlocker === c.iid && 'blk-pending', c.ctrl === me && canActivate(st, me, c) && 'can-act'].filter(Boolean).join(' ')} />
     </div>`;
@@ -388,42 +418,56 @@ function openZone(st, i, zone, me) { openDialog('zone', { owner: i, zone, cardMe
 
 // ---------------------------------------------------------------- hand
 function Hand({ st, me }) {
-  const ids = st.z[me].hand;
+  useStore(ui);
+  const ids = applyOrder(st.z[me].hand, 'hand');
   const n = ids.length;
   return html`<div class="hand"><div class="hand-cards" style=${{ '--n': n }}>
-    ${ids.map((iid, k) => html`<div class="hslot" style=${{ '--k': k }} key=${iid}><${Card} st=${st} c=${st.cards[iid]} size="l" onClick=${(e, c) => onCardClick(e, c, st, me)} extraClass=${[isPicked('card', iid) && 'picked', canPlayNow(st, me, st.cards[iid]) && 'playable'].filter(Boolean).join(' ')} /></div>`)}
+    ${ids.map((iid, k) => html`<div class=${'hslot' + (ui.get().dropOver === iid ? ' drop-over' : '')} style=${{ '--k': k }} key=${iid} ...${dragProps('hand', ids, iid)}><${Card} st=${st} c=${st.cards[iid]} size="l" onClick=${(e, c) => onCardClick(e, c, st, me)} extraClass=${[isPicked('card', iid) && 'picked', canPlayNow(st, me, st.cards[iid]) && 'playable'].filter(Boolean).join(' ')} /></div>`)}
     ${!n ? html`<div class="hand-empty">No cards in hand</div>` : ''}
-  </div><div class="hand-count">${n} in hand · ${st.z[me].library.length} in library</div></div>`;
+  </div><div class="hand-count">${n} in hand · ${st.z[me].library.length} in library<small>Drag cards to rearrange</small></div></div>`;
 }
 
 // ---------------------------------------------------------------- stack
 function StackPanel({ st, me }) {
+  const u = useStore(ui);
   const [collapsed, setCollapsed] = useState(false);
   if (!st.stack.length) return null;
+  const centered = u.stackCenter !== false;
   const items = st.stack.slice().reverse();
-  const top = items[0];
   const al = E.alive(st);
+  const setMode = v => { try { localStorage.setItem('bt-stack-center', v ? '1' : '0'); } catch (e) { } ui.set({ stackCenter: v }); };
   const itemMenu = (e, it) => openMenu(e, it.label || it.src, [
     { label: it.kind === 'spell' ? 'Counter it (to graveyard)' : 'Remove from stack', danger: true, onClick: () => send({ t: 'removeStack', id: it.id, to: 'graveyard' }) },
     it.kind === 'spell' ? { label: "Return it to owner's hand", onClick: () => send({ t: 'removeStack', id: it.id, to: 'hand' }) } : null,
     it.kind === 'spell' ? { label: 'Exile it', onClick: () => send({ t: 'removeStack', id: it.id, to: 'exile' }) } : null,
-    { label: 'Resolve now (skip waiting)', onClick: () => send({ t: 'forceResolve' }) },
+    { label: 'Resolve the top item now (skip waiting)', onClick: () => send({ t: 'forceResolve' }) },
   ]);
-  return html`<aside class=${'stack' + (collapsed ? ' collapsed' : '')}>
-    <div class="stack-h"><b>On the stack</b><span>${st.stack.length}</span><button class="iconbtn" onClick=${() => setCollapsed(!collapsed)}>${collapsed ? '▴' : '▾'}</button></div>
-    ${!collapsed ? html`<div class="stack-top" onContextMenu=${e => { e.preventDefault(); itemMenu(e, top); }}>
-      <div class="st-art">${top.img ? html`<img src=${top.img} onMouseEnter=${() => top.iid && ui.set({ preview: { iid: top.iid, d: DB.cards[top.src] || DB.tokens[top.src], c: st.cards[top.iid] } })} onMouseLeave=${() => ui.set({ preview: null })} />` : html`<div class="cardback"><span>♛</span></div>`}</div>
+  const tname = t => t.kind === 'player' ? st.players[t.id]?.name : shortName(def(st.cards[t.id] || { name: '?' })?.name || '?');
+  const kindLabel = it => it.kind === 'spell' ? 'spell' : it.kind === 'trigger' ? 'triggered ability' : 'activated ability';
+  const Item = (it, k) => {
+    const d = DB.cards[it.src] || DB.tokens[it.src];
+    const zoom = e => hover(e, { iid: it.iid, d, c: st.cards[it.iid] });
+    return html`<div class=${'st-item' + (k === 0 ? ' top' : '')} key=${it.id} onContextMenu=${e => { e.preventDefault(); itemMenu(e, it); }}>
+      <div class="st-art" onMouseEnter=${zoom} onMouseLeave=${() => unhover()}>${it.img ? html`<img src=${it.img} alt="" />` : html`<div class="cardback"><span>♛</span></div>`}</div>
       <div class="st-body">
-        <div class="st-kind" style=${{ color: SEAT_COLORS[top.ctrl] }}>${st.players[top.ctrl]?.name} · ${top.kind === 'spell' ? 'spell' : top.kind === 'trigger' ? 'triggered ability' : 'activated ability'}</div>
-        <div class="st-name">${top.label || top.src}${top.x != null ? ` (X=${top.x})` : ''}</div>
-        ${top.why ? html`<div class="st-why">${top.why}</div>` : ''}
-        <div class="st-text">${richText(top.kind === 'spell' ? top.text : top.text)}</div>
-        ${top.targets?.length ? html`<div class="st-tg">→ ${top.targets.map(t => t.kind === 'player' ? st.players[t.id]?.name : shortName(def(st.cards[t.id] || { name: '?' })?.name || '?')).join(', ')}</div>` : ''}
-        <div class="passes">${al.map(i => html`<span class=${'pass' + (st.passes[i] ? ' ok' : '')} style=${{ '--seat': SEAT_COLORS[i] }}>${st.passes[i] ? '✓ ' : '… '}${st.players[i].name}</span>`)}</div>
-        <div class="st-actions">${!st.passes[me] && me >= 0 ? html`<button class="btn primary pulse" onClick=${() => send({ t: 'pass' })}>Continue</button>` : html`<span class="hint">Waiting on the others</span>`}<button class="btn small ghost" onClick=${e => itemMenu(e, top)}>⋯</button></div>
+        <div class="st-kind"><span style=${{ color: SEAT_COLORS[it.ctrl] }}>${st.players[it.ctrl]?.name}</span> · ${kindLabel(it)}${k === 0 ? html` <b class="st-next">resolves next</b>` : ''}</div>
+        <div class="st-name">${it.label || it.src}${it.x != null ? ` (X=${it.x})` : ''}</div>
+        ${it.why ? html`<div class="st-why">${it.why}</div>` : ''}
+        <div class="st-text">${richText(it.text)}</div>
+        ${it.targets?.length ? html`<div class="st-tg">→ ${it.targets.map(tname).join(', ')}</div>` : ''}
       </div>
+      <button class="iconbtn st-more" title="Counter, remove or resolve" onClick=${e => itemMenu(e, it)}>⋯</button>
+    </div>`;
+  };
+  return html`<aside class=${'stack ' + (centered ? 'centered' : 'docked') + (collapsed ? ' collapsed' : '')}>
+    <div class="stack-h"><b>On the stack</b><span>${st.stack.length}</span>${st.stack.length > 1 ? html`<small>top resolves first</small>` : ''}
+      <button class="btn small ghost" title=${centered ? 'Move the stack to the side' : 'Bring the stack to the center'} onClick=${() => setMode(!centered)}>${centered ? 'Move to side ⇥' : '⤢ Center'}</button>
+      <button class="iconbtn" title=${collapsed ? 'Show' : 'Shrink'} onClick=${() => setCollapsed(!collapsed)}>${collapsed ? '▴' : '▾'}</button></div>
+    ${!collapsed ? html`<div class="stack-list">${items.map(Item)}</div>` : ''}
+    <div class="stack-foot">
+      <div class="passes">${al.map(i => html`<span class=${'pass' + (st.passes[i] ? ' ok' : '')} style=${{ '--seat': SEAT_COLORS[i] }}>${st.passes[i] ? '✓ ' : '… '}${st.players[i].name}</span>`)}</div>
+      ${!st.passes[me] && me >= 0 ? html`<button class="btn primary pulse" onClick=${() => send({ t: 'pass' })}>Continue</button>` : html`<span class="hint">Waiting on the others</span>`}
     </div>
-    ${items.slice(1).map(it => html`<div class="stack-item" onClick=${e => itemMenu(e, it)}><span class="dot" style=${{ background: SEAT_COLORS[it.ctrl] }}></span>${it.label || it.src}<small>${it.kind === 'spell' ? '' : it.kind}</small></div>`)}` : ''}
   </aside>`;
 }
 
@@ -537,10 +581,11 @@ function MulliganView({ st, me }) {
   return html`<div class="overlay mull"><div class="mull-box">
     <h2>${p.kept ? 'Waiting for the others' : p.mull ? `Mulligan ${p.mull}` : 'Your opening hand'}</h2>
     ${!p.kept ? html`<p>${need ? `Choose ${need} card${need > 1 ? 's' : ''} to put on the bottom (${bottom.length}/${need}).` : p.mull && free ? 'Your first mulligan is free in multiplayer — keep all seven.' : 'Keep these seven, or shuffle and draw a new seven.'}</p>` : ''}
-    <div class="mull-hand">${hand.map(i => html`<div class=${'mull-card' + (bottom.includes(i) ? ' bottom' : '')} onClick=${() => !p.kept && need && toggle(i)} onMouseEnter=${() => ui.set({ preview: { iid: i, c: st.cards[i], d: def(st.cards[i]) } })}><${CardImg} c=${st.cards[i]} d=${def(st.cards[i])} />${bottom.includes(i) ? html`<span>bottom</span>` : ''}</div>`)}</div>
+    <div class="mull-hand">${hand.map(i => html`<div class=${'mull-card' + (bottom.includes(i) ? ' bottom' : '')} onClick=${() => !p.kept && need && toggle(i)} onMouseEnter=${e => hover(e, { iid: i, c: st.cards[i], d: def(st.cards[i]) })} onMouseLeave=${() => unhover(i)}><${CardImg} c=${st.cards[i]} d=${def(st.cards[i])} />${bottom.includes(i) ? html`<span>bottom</span>` : ''}</div>`)}</div>
     ${!p.kept ? html`<div class="actions center"><button class="btn big" onClick=${() => { setBottom([]); send({ t: 'mulligan' }); }}>Mulligan</button><button class="btn big primary" disabled=${bottom.length !== need} onClick=${() => send({ t: 'keep', bottom })}>Keep${need ? ` ${7 - need}` : ''}</button></div>` : ''}
     <div class="mull-status">${st.players.map((q, i) => html`<span style=${{ color: SEAT_COLORS[i] }}>${q.name}: ${q.kept ? `kept${q.mull ? ` (${q.mull} mull)` : ''}` : q.mull ? `deciding (${q.mull} mull)` : 'deciding'}</span>`)}</div>
-    <p class="hint">${st.players[st.first]?.name} goes first. You can walk back a mulligan or keep with ↶ in the top bar.</p>
+    <p class="hint">${st.players[st.first]?.name} goes first. Point at a card to read it. You can walk back a mulligan or keep with ↶ Undo in the top bar.</p>
+    <div class="mull-cancel"><button class="btn small ghost" onClick=${restartTable}>Restart table</button><button class="btn small ghost danger-text" onClick=${cancelGame}>Cancel game</button></div>
   </div></div>`;
 }
 
