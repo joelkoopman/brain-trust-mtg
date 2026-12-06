@@ -6,7 +6,7 @@ let problems = 0, totalActions = 0, scripted = 0, autoLogs = 0, trigRes = 0, dec
 function rnd(seed) { let a = seed >>> 0; return () => { a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
 for (let gi = 0; gi < +(process.argv[2] || 12); gi++) {
   const R = rnd(1000 + gi);
-  const decks = [0, 1, 2].map(k => k === 0 ? 'Counter Blitz' : decksAll[Math.floor(R() * 4)]);
+  const decks = [0, 1, 2].map(k => k === 0 ? decksAll[gi % 4] : decksAll[Math.floor(R() * 4)]);
   const g = game(decks, true);
   const st = g.st;
   const answerRandom = (d) => { const v = defaultAnswer(g, d); const s = d.spec;

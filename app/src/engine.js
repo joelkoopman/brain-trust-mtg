@@ -56,6 +56,13 @@ export function kwOf(st, c) {
     if (gy.some(i => C(st, i)?.name === 'Anger') && st.bf.some(i => { const e = C(st, i); return e.ctrl === c.ctrl && /Mountain/.test(def(e).type || ''); })) k.add('haste');
   }
   if (d.name === 'Kefka, Dancing Mad' && st.turn.active === c.ctrl) k.add('indestructible');
+  if (st.auto && c.zone === 'battlefield') {
+    for (const m of c.mods || []) if (m.whileSrc) { const s = C(st, m.whileSrc); if (s && s.zone === 'battlefield' && s.ctrl === c.ctrl) (m.whileKw || []).forEach(x => k.add(x)); }
+    for (const a of st.bf) { const e = C(st, a); if (!e) continue; const en = def(e).name;
+      if (en === 'Eye of Nidhogg' && e.attachedTo === c.iid) { k.add('flying'); k.add('deathtouch'); }
+      if (en === "Dancer's Chakrams" && c.isCmd && e.ctrl === c.ctrl && e.attachedTo && e.attachedTo !== c.iid) k.add('lifelink'); }
+    if (lostAbilities(st, c)) return new Set();
+  }
   if (d.name === 'Cid, Freeflier Pilot' && st.turn.active === c.ctrl) k.add('flying');
   if (d.name === 'Lyse Hext' && (st.spells[c.ctrl]?.noncreature || 0) >= 2) k.add('double strike');
   return k;
@@ -94,6 +101,7 @@ function starTough(st, c, d) { return 0; }
 export function mvOf(c) { const d = def(c); return c.token && !c.copyOf ? 0 : (d.cmc || 0); }
 
 // ---------------- card movement ----------------
+export function newCardPublic(st, props) { return newCard(st, props); }
 function newCard(st, props) { const iid = 'c' + (st.nextId++); st.cards[iid] = { iid, tapped: false, counters: {}, attachedTo: null, damage: 0, dt: false, sick: true, eot: [], mods: [], ...props }; return iid; }
 
 function removeFrom(st, c) {
@@ -149,6 +157,7 @@ function leaveBattlefield(st, c, to) {
   }
   if (hadAny) for (const a of st.bf) { const e = C(st, a); if (e && e.iid !== c.iid && e.ctrl === c.ctrl) for (const tr of triggers(def(e))) if (tr.ev === 'yourPermLeaves' && /had counters|Resourceful/.test(tr.text + def(e).name)) pushTrigger(st, e, tr, `${shortName(cname(st, c.iid))} left with counters: ${fmtCounters(c.counters)}`, { data: subj }); }
   if (to === 'graveyard' && (st.auto || !c.token)) for (const a of st.bf) { const e = C(st, a); if (e && e.iid !== c.iid && e.ctrl === c.ctrl) for (const tr of triggers(def(e))) if (tr.ev === 'yourPermLeaves' && /put into a graveyard/.test(tr.text)) { if (st.auto && /if it had one or more counters/.test(tr.text) && !hadAny) continue; pushTrigger(st, e, tr, `${shortName(cname(st, c.iid))} went to the graveyard`, { data: subj }); } }
+  if (st.auto && to === 'graveyard') fireCard(st, c, 'toGraveyardSelf', 'put into a graveyard');
   // detach things attached to it
   for (const a of st.bf) { const e = C(st, a); if (e && e.attachedTo === c.iid) e.attachedTo = null; }
   c.attachedTo = null; c.tapped = false; c.counters = {}; c.damage = 0; c.dt = false; c.eot = []; c.mods = []; c.base = null; c.animated = false; c.attacking = null; c.blocking = null; c.eotBase = null; c.preventToCounters = false; c.monstrous = false;
@@ -191,7 +200,12 @@ function enterBattlefield(st, c, opts) {
   if (st.auto && Object.keys(put).length) notePut(st, c, put, c.ctrl);
   // triggers
   fireCard(st, c, 'etb');
-  if (st.auto) { const hm = (d.text || '').match(/Hideaway (\d)/); if (hm) pushTrigger(st, c, `Hideaway ${hm[1]} — look at the top ${hm[1]} cards of your library, exile one face down, then put the rest on the bottom in a random order.`, 'entered', { ev: 'hideaway' }); }
+  if (st.auto) {
+    const hm = (d.text || '').match(/Hideaway (\d)/); if (hm) pushTrigger(st, c, `Hideaway ${hm[1]} — look at the top ${hm[1]} cards of your library, exile one face down, then put the rest on the bottom in a random order.`, 'entered', { ev: 'hideaway' });
+    if (/^Job select/m.test(d.text || '')) pushTrigger(st, c, 'Job select — create a 1/1 colorless Hero creature token, then attach this Equipment to it.', 'entered', { sc: { card: '__generic', key: 'jobSelect' } });
+    if (isLand(c)) fireAll(st, 'oppLandEnters', e => e.ctrl !== c.ctrl, `${shortName(d.name)} entered`, { player: c.ctrl, subject: c.iid });
+    if (c.isCmd && isCreature(st, c)) fireAll(st, 'cmdEntersOrAttacks', e => e.ctrl === c.ctrl, `${shortName(d.name)} entered`, { subject: c.iid });
+  }
   const sg = sagaChapters(d); if (sg && c.counters.lore) pushTrigger(st, c, `Chapter ${roman(c.counters.lore)} — ${sg.ch[c.counters.lore] || ''}`, 'Saga', { ev: 'saga' + c.counters.lore });
   const subj = { subject: c.iid, zc: c.zc };
   if (isLand(c)) fireAll(st, 'landfall', e => e.ctrl === c.ctrl, `${shortName(d.name)} entered`, subj);
@@ -251,7 +265,8 @@ export const fmtCounters = cn => Object.entries(cn || {}).filter(([, v]) => v).m
 
 // ---------------- triggers (reminders on the stack) ----------------
 export function pushTrigger(st, c, text, why, extra = {}) {
-  let ev = extra.ev; if (text && typeof text === 'object') { ev = ev || text.ev; text = text.text; }
+  let ev = extra.ev; if (text && typeof text === 'object') { if (text.v2 && !st.auto) return; ev = ev || text.ev; text = text.text; }
+  if (st.auto && !extra.sc && c.zone === 'battlefield' && lostAbilities(st, c)) return;
   if (extra.oncePerTurn) { st.once = st.once || {}; const k = c.iid + text; if (st.once[k] === st.turn.n) return; st.once[k] = st.turn.n; }
   st.trigN = (st.trigN || 0) + 1;
   const item = { id: 't' + st.trigN, kind: 'trigger', iid: c.iid, src: def(c).name, img: def(c).img, ctrl: extra.ctrl ?? c.ctrl ?? c.owner, text, why, ev };
@@ -260,6 +275,7 @@ export function pushTrigger(st, c, text, why, extra = {}) {
   st.stack.push(item);
   st.passes = {};
 }
+export function lostAbilities(st, c) { return st.bf.some(a => { const e = C(st, a); return e && e.attachedTo === c.iid && /loses all abilities/.test(def(e).text || ''); }); }
 function fireCard(st, c, ev, why, data) { for (const tr of triggers(def(c))) if (tr.ev === ev) pushTrigger(st, c, tr, why, { data }); }
 function fireAll(st, ev, filter, why, data) { for (const a of st.bf.slice()) { const e = C(st, a); if (!e || !filter(e)) continue; for (const tr of triggers(def(e))) if (tr.ev === ev) pushTrigger(st, e, tr, why, { data }); } }
 
@@ -290,6 +306,7 @@ export function draw(st, p, n, quiet) {
     const iid = lib.pop(); const c = C(st, iid); c.zone = 'hand'; st.z[p].hand.push(iid); drawn++;
     if (st.phase === 'play') {
       st.drawsThisTurn = st.drawsThisTurn || {}; st.drawsThisTurn[p] = (st.drawsThisTurn[p] || 0) + 1;
+      if (st.auto && st.drawsThisTurn[p] === 3) for (const a of st.bf.slice()) { const e = C(st, a); if (e && e.attachedTo && A.hasScript(def(e).name, 'equippedCast') && C(st, e.attachedTo)?.ctrl === p) pushTrigger(st, e, 'Third card this turn: put a +1/+1 counter on the equipped creature.', 'you drew your third card', { ev: 'equippedCast', data: { subject: e.attachedTo } }); }
       for (const a of st.bf) { const e = C(st, a); for (const tr of triggers(def(e))) {
         if (tr.ev === 'youDraw' && e.ctrl === p) pushTrigger(st, e, tr, 'you drew a card', { data: { player: p } });
         if (tr.ev === 'oppDraw' && e.ctrl !== p && st.turn.active !== p) pushTrigger(st, e, tr, `${pname(st, p)} drew off-turn`, { oncePerTurn: true });
@@ -306,7 +323,7 @@ function allKept(st) { return st.players.every(p => p.kept); }
 function beginTurn(st, p) {
   st.turn.active = p; st.turn.n++; st.turn.step = 'untap';
   st.players.forEach(pl => { pl.landDrops = 0; pl.pool = {}; });
-  st.spells = {}; st.drawsThisTurn = {}; st.leftGy = {}; st.lifeLost = {}; st.lifeGained = {}; st.counterPut = {};
+  st.spells = {}; st.drawsThisTurn = {}; st.leftGy = {}; st.lifeLost = {}; st.lifeGained = {}; st.counterPut = {}; st.hitsThisTurn = [];
   if (st.attackTax && st.attackTax[p]) { delete st.attackTax[p]; log(st, p, `The attack tax on ${pname(st, p)} ends`, { auto: true }); }
   log(st, p, `— Turn ${st.turn.n}: ${pname(st, p)} —`, { turnStart: true });
   // untap
@@ -320,6 +337,7 @@ function enterStep(st, step) {
   st.players.forEach(pl => pl.pool = {});
   if (step === 'upkeep') {
     for (const a of st.bf.slice()) { const e = C(st, a); if (!e) continue; for (const tr of triggers(def(e))) if (tr.ev === 'upkeep' && (tr.whose === 'each' || e.ctrl === p)) pushTrigger(st, e, tr, 'upkeep'); }
+    if (st.auto) for (const i of st.z[p].exile.slice()) { const x = C(st, i); if (x && x.rebound) pushTrigger(st, x, `Rebound — you may cast ${shortName(def(x).name)} from exile without paying its mana cost.`, 'rebound', { sc: { card: '__generic', key: 'rebound' } }); }
   }
   if (step === 'draw') {
     const twoPlayerFirst = st.turn.n === 1 && st.players.length === 2;
@@ -378,22 +396,30 @@ function nextStep(st) {
 }
 
 // ---------------- combat ----------------
+export function attackTaxFor(st, d) {
+  let n = 0; const src = [];
+  if (st.attackTax && st.attackTax[d]) { n += st.attackTax[d].n; src.push(st.attackTax[d].src); }
+  for (const a of st.bf) { const e = C(st, a); if (e && e.ctrl === d && def(e).name === 'Propaganda') { n += 2; src.push('Propaganda'); } }
+  return { n, src };
+}
 function declareAttackers(st, a) {
   const atk = {};
   for (const [iid, def_] of Object.entries(a.attacks || {})) {
     const c = C(st, iid); if (!c || c.zone !== 'battlefield') continue;
+    if (st.auto && st.bf.some(x => { const e = C(st, x); return e && e.attachedTo === iid && /can't attack or block/.test(def(e).text || ''); })) { log(st, a.p, `${shortName(cname(st, iid))} can't attack`, { auto: true }); continue; }
     if (st.auto && c.counters?.vow && c.vowFrom === +def_) { log(st, a.p, `${shortName(cname(st, iid))} can't attack ${pname(st, +def_)} (vow counter)`, { auto: true }); continue; }
     atk[iid] = def_; c.attacking = def_;
     if (!kwOf(st, c).has('vigilance')) c.tapped = true;
   }
   st.combat.attackers = atk; st.combat.declared = true;
   const ids = Object.keys(atk);
-  if (st.auto && st.attackTax) for (const [d, tax] of Object.entries(st.attackTax)) { const n = ids.filter(i => atk[i] === +d).length; if (n) log(st, a.p, `Attacking ${pname(st, +d)} costs {${tax.n}} per creature (${tax.src}): pay {${tax.n * n}} — tap that mana by hand`, { big: true }); }
+  if (st.auto) for (const d of new Set(Object.values(atk).map(Number))) { const n = ids.filter(i => atk[i] === d).length; const t = attackTaxFor(st, d); if (n && t.n) log(st, a.p, `Attacking ${pname(st, d)} costs {${t.n}} per creature (${t.src.join(', ')}): pay {${t.n * n}} — tap that mana by hand`, { big: true }); }
   if (!ids.length) { log(st, a.p, `${pname(st, a.p)} attacks with nothing`); return; }
   const by = {}; ids.forEach(i => { (by[atk[i]] = by[atk[i]] || []).push(shortName(cname(st, i))); });
   log(st, a.p, `${pname(st, a.p)} attacks: ` + Object.entries(by).map(([d, l]) => `${l.join(', ')} → ${pname(st, +d)}`).join('; '));
   // attack triggers
-  for (const i of ids) { const c = C(st, i); fireCard(st, c, 'attack', undefined, { defender: +atk[i] }); for (const b of st.bf) { const e = C(st, b); if (e.attachedTo === i) for (const tr of triggers(def(e))) if (tr.ev === 'equippedAttack') pushTrigger(st, e, tr, `${shortName(cname(st, i))} attacked`); } }
+  for (const i of ids) { const c = C(st, i); fireCard(st, c, 'attack', undefined, { defender: +atk[i] }); for (const b of st.bf) { const e = C(st, b); if (e.attachedTo === i) for (const tr of triggers(def(e))) if (tr.ev === 'equippedAttack') pushTrigger(st, e, tr, `${shortName(cname(st, i))} attacked`, { data: { subject: i, defender: +atk[i] } }); }
+    if (st.auto && c.isCmd) fireAll(st, 'cmdEntersOrAttacks', e => e.ctrl === c.ctrl, `${shortName(cname(st, i))} attacked`, { subject: i }); }
   for (const b of st.bf.slice()) { const e = C(st, b); if (e.ctrl !== a.p) continue; for (const tr of triggers(def(e))) {
     if (tr.ev === 'youAttack') pushTrigger(st, e, tr, 'you attacked', { data: { attackers: ids } });
     if (tr.ev === 'youAttackLegend' && ids.some(i => /Legendary/.test(def(C(st, i)).type || ''))) pushTrigger(st, e, tr, 'attacked with a legend');
@@ -409,6 +435,7 @@ function declareBlockers(st, a) {
     (st.combat.blockOrder[at] = st.combat.blockOrder[at] || []).push(b);
   }
   st.combat.blocksDone[a.p] = true;
+  if (st.auto) { const unbl = Object.keys(st.combat.attackers).filter(at => st.combat.attackers[at] === a.p && !st.combat.blocked[at]); if (unbl.length) fireAll(st, 'unblockedVsYou', e => e.ctrl === a.p, 'unblocked attackers', { attacker: st.turn.active }); }
   const mine = Object.entries(a.blocks || {});
   log(st, a.p, mine.length ? `${pname(st, a.p)} blocks: ` + mine.map(([b, at]) => `${shortName(cname(st, b))} blocks ${shortName(cname(st, at))}`).join('; ') : `${pname(st, a.p)} doesn't block`);
 }
@@ -425,6 +452,7 @@ export function dealDamageToCreature(st, src, tgt, n, events) {
 export function lifeLoss(st, p, n, src) {
   if (n <= 0) return;
   st.players[p].life -= n; st.lifeLost = st.lifeLost || {}; st.lifeLost[p] = (st.lifeLost[p] || 0) + n;
+  if (st.auto) for (const a of st.bf.slice()) { const e = C(st, a); if (!e || e.ctrl === p) continue; for (const tr of triggers(def(e))) if (tr.ev === 'oppLoseLife') { const k = e.iid + ':' + st.seq + ':' + (st.randN || 0) + ':' + (st.stack.length); if (e.lastOppLose === st.seq) continue; e.lastOppLose = st.seq; pushTrigger(st, e, tr, `${pname(st, p)} lost life`, { data: { player: p, n } }); } }
 }
 export function gainLife(st, p, n) { if (n <= 0) return; st.players[p].life += n; st.lifeGained = st.lifeGained || {}; st.lifeGained[p] = (st.lifeGained[p] || 0) + n; for (const a of st.bf) { const e = C(st, a); if (e.ctrl === p) for (const tr of triggers(def(e))) if (tr.ev === 'gainLife') pushTrigger(st, e, tr, 'you gained life', { oncePerTurn: /once each turn/.test(tr.text) }); } }
 
@@ -465,6 +493,7 @@ function combatDamage(st) {
     if (kwOf(st, S).has('lifelink')) life[S.ctrl] = (life[S.ctrl] || 0) + n;
     lines.push(`${shortName(cname(st, S.iid))} deals ${n} to ${pname(st, p)}${S.isCmd ? ' (commander)' : ''}`);
     playerHits[S.ctrl] = playerHits[S.ctrl] || []; playerHits[S.ctrl].push([S, p, n]);
+    st.hitsThisTurn = st.hitsThisTurn || []; st.hitsThisTurn.push({ src: S.iid, p, dragon: /Dragon/.test(def(S).type || '') || st.bf.some(x => C(st, x)?.attachedTo === S.iid && def(C(st, x)).name === 'Eye of Nidhogg') });
   }
   for (const p in life) gainLife(st, +p, life[p]);
   log(st, st.turn.active, (pass === 'fs' ? 'First-strike damage: ' : 'Combat damage: ') + (lines.join('; ') || 'none'));
@@ -564,11 +593,12 @@ export function spellToBattlefield(st, it, extra = {}) {
   const ec = { ...(it.extraCounters || {}) }; for (const k in extra.counters || {}) ec[k] = (ec[k] || 0) + extra.counters[k];
   move(st, c.iid, 'battlefield', { ctrl: it.ctrl, x: it.x, extraCounters: ec, copyOf: extra.copyOf });
   if (it.blitz) { c.sacEot = true; c.eot.push({ kw: ['haste'] }); }
-  if (/Aura/.test(d.type || '') && it.target) c.attachedTo = it.target;
+  if (/Aura/.test(d.type || '') && it.target) { c.attachedTo = it.target; if (st.auto) c.auraChecked = true; }
 }
 export function spellAway(st, it) {
   const c = C(st, it.iid); if (!c) return;
   c.zone = 'stack';
+  if (c.exileOnResolve) { c.exileOnResolve = false; move(st, c.iid, 'exile', { noCmdRedirect: true }); return; }
   if (it.adventure) { move(st, c.iid, 'exile'); c.onAdventure = true; }
   else if (it.flashback || it.rebound === false) move(st, c.iid, 'exile', { noCmdRedirect: true });
   else if (it.rebound) { move(st, c.iid, 'exile'); c.rebound = true; }
@@ -634,8 +664,17 @@ export function castSpell(st, a) {
     if (mine && tr.ev === 'castSecond' && sp.all === 2) hit = true;
     if (!mine && tr.ev === 'oppCast') hit = true;
     if (tr.ev === 'anyCast') hit = true;
-    if (hit) pushTrigger(st, e, tr, `${pname(st, a.p)} cast ${shortName(label)}`, { oncePerTurn: /Do this only once each turn|only once each turn/.test(tr.text), data: { caster: a.p, spell: spItem.id, card: a.iid } });
+    if (hit) pushTrigger(st, e, tr, `${pname(st, a.p)} cast ${shortName(label)}`, { oncePerTurn: /Do this only once each turn|only once each turn/.test(tr.text), data: { caster: a.p, spell: spItem.id, card: a.iid, mv } });
   } }
+  if (st.auto) {
+    const why = `${pname(st, a.p)} cast ${shortName(label)}`;
+    if (!creature) for (const b of st.bf.slice()) { const e = C(st, b); if (!e || e.ctrl !== a.p) continue;
+      if (isCreature(st, e) && kwOf(st, e).has('prowess')) pushTrigger(st, e, 'Prowess — this creature gets +1/+1 until end of turn.', why, { sc: { card: '__generic', key: 'prowess' } });
+      if (e.attachedTo && A.hasScript(def(e).name, 'equippedCast') && C(st, e.attachedTo)?.ctrl === a.p) pushTrigger(st, e, 'Equipped creature: put a +1/+1 counter on it.', why, { ev: 'equippedCast', data: { subject: e.attachedTo } });
+    }
+    if (!creature && st.mogCopy && st.mogCopy[a.p] === st.turn.n) { const mog = { iid: 'mog', ctrl: a.p, owner: a.p, name: 'Summon: Good King Mog XII' }; pushTrigger(st, C(st, st.mogCopySrc?.[a.p]) || mog, 'Create a token that\'s a copy of a non-Saga token you control.', why, { sc: { card: 'Summon: Good King Mog XII', key: 'mogCopy' }, ctrl: a.p }); }
+    if (from === 'exile') fireAll(st, 'fromExile', e => e.ctrl === a.p, why);
+  }
   // triggers go above the spell on the stack: move spell to below new triggers
   const idx = st.stack.findIndex(s => s.id === spItem.id);
   if (idx >= 0 && idx < st.stack.length - 1) { const [sItem] = st.stack.splice(idx, 1); st.stack.splice(idx, 0, sItem); }
@@ -693,6 +732,7 @@ export function apply(st, a) {
         const from = c.zone; move(st, a.iid, 'battlefield', { ctrl: p });
         log(st, p, `${pname(st, p)} plays ${def(c).name}${c.tapped ? ' (tapped)' : ''}${from !== 'hand' ? ` from ${from}` : ''}`, { card: def(c).name });
         if (from === 'graveyard') st.leftGy[p] = true;
+        if (st.auto && from === 'exile') fireAll(st, 'fromExile', e => e.ctrl === p, `${pname(st, p)} played a land from exile`);
         break;
       }
       case 'activate': {
@@ -947,6 +987,7 @@ export function spellCost(st, p, c, opts = {}) {
   if (d.name === 'Cyan, Vengeful Samurai') extra -= st.z[p].graveyard.filter(i => isType(def(C(st, i)), 'Creature')).length;
   if (d.name === 'Vanquish the Horde') extra -= st.bf.filter(a => isCreature(st, C(st, a))).length;
   if (d.name === 'Into the Story' && st.players.some((pl, i) => i !== p && st.z[i].graveyard.length >= 7)) extra -= 3;
+  if (st.auto && c.zone === 'exile' && c.urianger && st.uriangerPlay && st.uriangerPlay[p] === st.turn.n) extra -= 2;
   // reduce generic first
   let generic = pc.generic + extra; if (generic < 0) generic = 0;
   return { ...pc, generic, tax: c.zone === 'command' ? 2 * (st.players[p].tax[c.iid] || 0) : 0, text: cost };

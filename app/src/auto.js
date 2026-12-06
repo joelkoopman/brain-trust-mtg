@@ -23,7 +23,8 @@ function lkiOf(st, c) {
 // ---------------------------------------------------------------- preparing items as they go on the stack
 export function prepareTrigger(st, item, c, extra = {}) {
   const name = def(c).name;
-  const sc = extra.sc || (SCRIPTS[name] && SCRIPTS[name][item.ev] ? { card: name, key: item.ev } : null);
+  let sc = extra.sc || (SCRIPTS[name] && SCRIPTS[name][item.ev] ? { card: name, key: item.ev } : null);
+  if (sc && Array.isArray(SCRIPTS[sc.card][sc.key])) { const arr = SCRIPTS[sc.card][sc.key]; const i = arr.findIndex(x => !x.match || x.match.test(item.text || '')); if (i < 0) return true; sc = { card: sc.card, key: sc.key + '#' + i }; }
   if (!sc || !SCRIPTS[sc.card] || !SCRIPTS[sc.card][sc.key]) return true; // unscripted: a plain reminder, as in version 1
   const s = SCRIPTS[sc.card][sc.key];
   item.sc = sc; item.lki = lkiOf(st, c);
@@ -150,6 +151,7 @@ export function legal(st, it, g) {
     }
   }
   if (g.type === 'player' || g.type === 'any') for (const i of E.alive(st)) { if (g.ctrl === 'opp' && i === me) continue; if (g.ctrl === 'you' && i !== me) continue; if (!ok({}, { player: i })) continue; out.push({ kind: 'player', id: i, label: st.players[i].name }); }
+  if (g.type === 'stackAbility') for (const s of st.stack) { if (s.id === it.id || s.kind === 'spell') continue; if (!ok({}, s)) continue; out.push({ kind: 'spell', id: s.id, label: shortName(s.src || 'ability') + (s.kind === 'trigger' ? ' (trigger)' : ' (ability)'), owner: s.ctrl }); }
   if (g.type === 'spell') for (const s of st.stack) { if (s.id === it.id || s.kind !== 'spell') continue; if (!ok({}, s)) continue; out.push({ kind: 'spell', id: s.id, label: shortName(s.label || s.src), owner: s.ctrl }); }
   if (g.type === 'card') {
     const owners = g.owner === 'you' ? [me] : st.players.map((_, i) => i);
@@ -209,7 +211,7 @@ function runItem(st, it, s, answers) {
   }
   if (it.kind === 'spell') {
     E.log(st, it.ctrl, `${label} resolves`);
-    if (E.spellIsPermanent(st, it)) { const fn = typeof s === 'function' ? s : s.enters; const extra = (fn && fn(ctx)) || {}; E.spellToBattlefield(st, it, extra); if (s.after) s.after(ctx); }
+    if (E.spellIsPermanent(st, it)) { if (s.aura) { const t = ctx.t1(0); it.target = t ? t.iid : undefined; } const fn = typeof s === 'function' ? s : (typeof s.enters === 'function' ? s.enters : null); const extra = (fn && fn(ctx)) || {}; E.spellToBattlefield(st, it, extra); if (s.after) s.after(ctx); }
     else { if (s.run) s.run(ctx); if (E.getCard(st, it.iid)?.zone === 'stack' || st.cards[it.iid]?.zone === 'stack') E.spellAway(st, it); }
     return;
   }
@@ -351,7 +353,8 @@ function runCtx(st, it, answers) {
     fight(a, b) { const A = C(st, a?.iid ?? a), B = C(st, b?.iid ?? b); if (!A || !B || A.zone !== 'battlefield' || B.zone !== 'battlefield') return; L(`${shortName(E.cname(st, A.iid))} fights ${shortName(E.cname(st, B.iid))}`); const pa = E.pt(st, A)[0], pb = E.pt(st, B)[0]; E.dealDamageToCreature(st, A, B, pa); E.dealDamageToCreature(st, B, A, pb); },
     token(name, n = 1, opts = {}) { const id = E.tokenIdByName(name, opts.hint); if (!id) { L(`(couldn't find a ${name} token)`); return []; } return E.createToken(st, opts.ctrl ?? me, id, n, opts); },
     investigate(p = me, n = 1) { return ctx.token('Clue', n, { ctrl: p }); },
-    treasure(p = me, n = 1) { return ctx.token('Treasure', n, { ctrl: p }); },
+    treasure(p = me, n = 1, opts = {}) { return ctx.token('Treasure', n, { ctrl: p, ...opts }); },
+    tokenById(id, n = 1, opts = {}) { return E.createToken(st, opts.ctrl ?? me, id, n, opts); },
     shuffle(p = me) { E.shuffleArr(st.z[p].library, (rand(st) * 4294967296) >>> 0); L(`${E.pname(st, p)} shuffles their library`, p); },
     mill(p, n) { return E.mill(st, p, n); },
     reveal(iids, p = me) { if (!iids.length) return; st.reveal = { by: p, iids, seq: st.seq }; iids.forEach(i => { const c = C(st, i); if (c) c.revealed = st.seq; }); L(`${E.pname(st, p)} reveals ${iids.map(i => shortName(def(C(st, i)).name)).join(', ')}`, p); },
@@ -390,6 +393,10 @@ function runCtx(st, it, answers) {
     },
     counterSpell(sp) { const idx = st.stack.findIndex(s => s.id === sp.id); if (idx < 0) return false; const [item] = st.stack.splice(idx, 1); if (item.kind === 'spell') { const c = C(st, item.iid); if (c) { c.zone = 'stack'; E.move(st, item.iid, 'graveyard'); } } L(`${shortName(item.label || item.src)} is countered`); return true; },
     castFree(iid) { E.castSpell(st, { p: me, iid, free: true, sfx: 'f' + it.id }); },
+    // a copy of a card, cast as a spell (it stops existing when it leaves the stack)
+    castCopy(name) { const iid = E.newCardPublic(st, { name, owner: me, ctrl: me, zone: 'exile', token: 'copy', copyOf: name }); st.z[me].exile.push(iid); E.castSpell(st, { p: me, iid, free: true, sfx: 'c' + it.id }); },
+    copyToken(name, n = 1, ctrl = me) { const made = []; for (let k = 0; k < n; k++) { const iid = E.newCardPublic(st, { name, owner: ctrl, ctrl, zone: 'none', token: 'copy', copyOf: name }); E.move(st, iid, 'battlefield', { ctrl }); made.push(iid); } if (made.length) L(`${E.pname(st, ctrl)} creates ${n > 1 ? n + ' tokens that are copies' : 'a token copy'} of ${shortName(name)}`); return made; },
+    gainControl(c, p) { const x = C(st, c?.iid ?? c); if (!x) return; x.ctrl = p; x.sick = true; if (x.attachedTo && /Equipment/.test(def(x).type || '')) x.attachedTo = null; L(`${E.pname(st, p)} gains control of ${shortName(E.cname(st, x.iid))}`); },
     reflexive(key, data = {}, text) { const c = C(st, it.iid) || { iid: it.iid, ctrl: me, owner: me, name: it.src }; E.pushTrigger(st, c, text || 'When you do…', shortName(it.src), { sc: { card: it.sc.card, key }, data: { ...ctx.data, ...data }, ctrl: me }); },
     delayed(c, key, data = {}, text, why) { const x = C(st, c?.iid ?? c) || { iid: c, ctrl: me, owner: me }; E.pushTrigger(st, x, text || 'Delayed trigger', why || shortName(it.src), { sc: { card: it.sc.card, key }, data, ctrl: me }); },
   });
@@ -432,5 +439,6 @@ export function blockProblem(st, blocker, attacker) {
   if (ka.has('flying') && !kb.has('flying') && !kb.has('reach')) return `${shortName(def(attacker).name)} has flying`;
   if (ka.has('islandwalk') && st.bf.some(a => { const e = E.getCard(st, a); return e.ctrl === blocker.ctrl && /Island/.test(def(e).type || ''); })) return `${shortName(def(attacker).name)} has islandwalk`;
   if (/can't block/i.test(def(blocker).text || '') && !/can't block (?:creatures|this turn)/.test(def(blocker).text || '')) return `${shortName(def(blocker).name)} can't block`;
+  if (st.bf.some(x => { const e = E.getCard(st, x); return e && e.attachedTo === blocker.iid && /can't attack or block/.test(def(e).text || ''); })) return `${shortName(def(blocker).name)} can't block (Observed Stasis)`;
   return null;
 }
