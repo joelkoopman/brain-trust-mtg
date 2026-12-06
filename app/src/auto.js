@@ -1,0 +1,432 @@
+// Card automation (version 2). Card scripts run when spells and abilities resolve.
+// Every choice a player makes is an action in the log, so undo and rewind keep working:
+//  - "announce" actions pick modes, pay special costs and choose targets as an item goes on the stack;
+//  - "choose" actions answer questions asked while an item resolves. The resolution is re-run from a
+//    snapshot with all answers so far, so a script is plain code that calls ctx.ask(...) when it needs input.
+import { DB, def, isType, shortName, activatedAbilities } from './cards.js';
+import * as E from './engine.js';
+import { SCRIPTS } from './scripts.js';
+
+class Pause { constructor(who, spec) { this.who = who; this.spec = spec; } }
+
+// ---------------------------------------------------------------- lookup
+export function getScript(it) { if (!it || !it.sc) return null; const s = SCRIPTS[it.sc.card]; return s ? s[it.sc.key] || null : null; }
+export function hasScript(name, key) { return !!(SCRIPTS[name] && SCRIPTS[name][key]); }
+export function cardIsScripted(name) { return !!SCRIPTS[name]; }
+
+function lkiOf(st, c) {
+  if (!c) return null;
+  const cr = c.zone === 'battlefield' && E.isCreature(st, c);
+  return { counters: { ...(c.counters || {}) }, pt: cr ? E.pt(st, c) : null, ctrl: c.ctrl, zc: c.zc, name: def(c).name, zone: c.zone, token: !!c.token };
+}
+
+// ---------------------------------------------------------------- preparing items as they go on the stack
+export function prepareTrigger(st, item, c, extra = {}) {
+  const name = def(c).name;
+  const sc = extra.sc || (SCRIPTS[name] && SCRIPTS[name][item.ev] ? { card: name, key: item.ev } : null);
+  if (!sc || !SCRIPTS[sc.card] || !SCRIPTS[sc.card][sc.key]) return true; // unscripted: a plain reminder, as in version 1
+  const s = SCRIPTS[sc.card][sc.key];
+  item.sc = sc; item.lki = lkiOf(st, c);
+  const ctx = baseCtx(st, item);
+  if (s.cond && !safe(() => s.cond(ctx), true)) return false; // intervening "if": doesn't trigger
+  if (s.random && item.mode == null) item.mode = [Math.floor(rand(st) * s.random)];
+  if (s.text) item.text = typeof s.text === 'function' ? s.text(ctx) : s.text;
+  // a mandatory target that can't be chosen removes the ability
+  if (!s.modes || item.mode != null) {
+    const groups = targetGroups(ctx, s);
+    for (const g of groups) if ((g.min ?? 1) > 0 && !legal(st, item, g).length && !s.optional) { E.log(st, item.ctrl, `${shortName(name)}: no legal targets, so the ability does nothing`, { auto: true }); return false; }
+  }
+  autoAnnounce(st, item);
+  return true;
+}
+export function prepareSpell(st, item, c) {
+  const name = def(c).name; const S = SCRIPTS[name]; if (!S) return;
+  const key = item.face === 1 && S.adventure ? 'adventure' : S.spell ? 'spell' : S.enters ? 'enters' : null;
+  if (!key) return;
+  item.sc = { card: name, key }; item.lki = lkiOf(st, c);
+  autoAnnounce(st, item);
+}
+export function prepareActivated(st, item, c, a) {
+  const name = def(c).name; const S = SCRIPTS[name]; if (!S || !S.act) return;
+  const i = S.act.findIndex(x => x.match.test(a.text || ''));
+  if (i < 0) return;
+  item.sc = { card: name, key: 'act' + i };
+  if (!item.lki) item.lki = lkiOf(st, c);
+  if (S.act[i].text) item.text = S.act[i].text;
+  autoAnnounce(st, item);
+}
+
+// ---------------------------------------------------------------- announce: modes, special costs, targets
+function modeSpec(ctx, s) {
+  const m = typeof s.modes === 'function' ? s.modes(ctx) : s.modes;
+  return { type: 'mode', prompt: m.prompt || 'Choose a mode', options: m.list.map((label, i) => ({ v: i, label })), min: m.min ?? 1, max: m.max ?? 1, extra: m.extra };
+}
+function targetGroups(ctx, s) { if (!s.targets) return []; const g = typeof s.targets === 'function' ? s.targets(ctx) : s.targets; return (g || []).filter(Boolean); }
+export function announceNeed(st, it) {
+  if (!st.auto) return null;
+  const s = getScript(it); if (!s) return null;
+  const ctx = baseCtx(st, it);
+  if (s.modes && it.mode == null) return { step: 'mode', who: it.ctrl, spec: modeSpec(ctx, s) };
+  if (s.cost && !it.costPaid) { const spec = s.cost.spec(ctx); if (spec) return { step: 'cost', who: it.ctrl, spec }; }
+  if (it.tg == null) {
+    const groups = targetGroups(ctx, s);
+    if (groups.length) return { step: 'targets', who: it.ctrl, spec: { type: 'targets', groups: groups.map(g => ({ prompt: g.prompt, min: g.min ?? 1, max: g.max ?? 1, distinct: g.distinct, options: legal(st, it, g) })), optional: !!s.optional } };
+  }
+  return null;
+}
+export function pendingAnnounce(st) {
+  if (!st.auto) return null;
+  for (let i = st.stack.length - 1; i >= 0; i--) { const it = st.stack[i]; if (!it.sc) continue; const n = announceNeed(st, it); if (n) return { item: it, ...n }; }
+  return null;
+}
+// Fill in announce steps that have only one possible answer.
+function autoAnnounce(st, it) {
+  for (let g = 0; g < 4; g++) {
+    const need = announceNeed(st, it); if (!need) return;
+    if (need.step === 'targets') {
+      const forced = need.spec.groups.every(gr => gr.options.length === 0 ? gr.min === 0 || true : gr.min > 0 && gr.options.length <= gr.min && gr.min === gr.max);
+      if (!forced || need.spec.groups.some(gr => gr.distinct != null)) return;
+      if (need.spec.groups.every(gr => gr.options.length === 0) && need.spec.groups.some(gr => gr.min > 0) && it.kind !== 'spell') return;
+      setTargets(st, it, need.spec.groups.map(gr => gr.options.map(o => ({ kind: o.kind, id: o.id }))));
+      continue;
+    }
+    return;
+  }
+}
+function setTargets(st, it, tg) {
+  it.tg = tg.map(group => group.map(t => ({ ...t, zc: t.kind === 'card' ? E.getCard(st, t.id)?.zc : undefined })));
+  it.targets = it.tg.flat();
+  if (it.targets.length) E.log(st, it.ctrl, `${shortName(it.label || it.src)} targets ${it.targets.map(t => tname(st, t)).join(', ')}`, { auto: true });
+}
+export function announce(st, a) {
+  const it = st.stack.find(x => x.id === a.id); if (!it) return;
+  const need = announceNeed(st, it); if (!need || need.who !== a.p) return;
+  const s = getScript(it); const ctx = baseCtx(st, it);
+  if (need.step === 'mode') {
+    const v = (Array.isArray(a.mode) ? a.mode : [a.mode]).map(Number).filter(i => need.spec.options.some(o => o.v === i));
+    if (v.length < need.spec.min || v.length > need.spec.max) return;
+    it.mode = v;
+    E.log(st, a.p, `${shortName(it.label || it.src)}: ${v.map(i => need.spec.options[i].label).join(' + ')}`, { auto: true });
+  } else if (need.step === 'cost') {
+    if (s.cost.pay(ctx, a.cost) === false) return;
+    it.costPaid = true; it.costInfo = a.cost;
+  } else if (need.step === 'targets') {
+    const groups = need.spec.groups; const chosen = Array.isArray(a.tg) ? a.tg : [];
+    const tg = groups.map((g, i) => {
+      const pickList = (chosen[i] || []).filter(t => g.options.some(o => o.kind === t.kind && o.id === t.id));
+      return pickList.slice(0, g.max);
+    });
+    if (!need.spec.optional && groups.some((g, i) => tg[i].length < Math.min(g.min, g.options.length))) return;
+    setTargets(st, it, tg);
+  }
+  autoAnnounce(st, it);
+}
+
+// ---------------------------------------------------------------- legal targets
+function tname(st, t) {
+  if (t.kind === 'player') return E.pname(st, t.id);
+  if (t.kind === 'spell') { const s = st.stack.find(x => x.id === t.id); return s ? shortName(s.label || s.src) : 'a spell'; }
+  return shortName(E.cname(st, t.id));
+}
+function hexproofFor(st, c, me) { const k = E.kwOf(st, c); return k.has('shroud') || (c.ctrl !== me && k.has('hexproof')); }
+export function legal(st, it, g) {
+  const me = it.ctrl; const out = [];
+  const ctx = baseCtx(st, it);
+  const ok = (o, obj) => !g.where || safe(() => g.where(ctx, obj), false);
+  const ctrlOk = c => g.ctrl === 'you' ? c.ctrl === me : g.ctrl === 'opp' ? c.ctrl !== me : g.ctrl === 'defender' ? c.ctrl === ctx.data.player : true;
+  if (['creature', 'permanent', 'any'].includes(g.type)) {
+    for (const a of st.bf) {
+      const c = E.getCard(st, a); if (!c) continue;
+      if (g.type !== 'permanent' && !E.isCreature(st, c)) continue;
+      if (g.type === 'permanent' && g.types && !g.types.some(t => t === 'Creature' ? E.isCreature(st, c) : isType(def(c), t))) continue;
+      if (g.type === 'permanent' && g.nonland && E.isLand(c)) continue;
+      if (g.other && c.iid === it.iid) continue;
+      if (!ctrlOk(c) || hexproofFor(st, c, me) || !ok({}, c)) continue;
+      out.push({ kind: 'card', id: c.iid, label: shortName(E.cname(st, c.iid)), owner: c.ctrl });
+    }
+  }
+  if (g.type === 'player' || g.type === 'any') for (const i of E.alive(st)) { if (g.ctrl === 'opp' && i === me) continue; if (g.ctrl === 'you' && i !== me) continue; if (!ok({}, { player: i })) continue; out.push({ kind: 'player', id: i, label: st.players[i].name }); }
+  if (g.type === 'spell') for (const s of st.stack) { if (s.id === it.id || s.kind !== 'spell') continue; if (!ok({}, s)) continue; out.push({ kind: 'spell', id: s.id, label: shortName(s.label || s.src), owner: s.ctrl }); }
+  if (g.type === 'card') {
+    const owners = g.owner === 'you' ? [me] : st.players.map((_, i) => i);
+    for (const o of owners) for (const iid of st.z[o][g.zone || 'graveyard']) { const c = E.getCard(st, iid); if (!c || !ok({}, c)) continue; out.push({ kind: 'card', id: iid, label: shortName(def(c).name), owner: o, zone: c.zone }); }
+  }
+  return out;
+}
+function stillLegal(st, it, gi, t) {
+  const s = getScript(it); const groups = targetGroups(baseCtx(st, it), s); const g = groups[gi]; if (!g) return false;
+  if (t.kind === 'card') { const c = E.getCard(st, t.id); if (!c || (t.zc != null && c.zc !== t.zc)) return false; }
+  return legal(st, it, g).some(o => o.kind === t.kind && o.id === t.id);
+}
+
+// ---------------------------------------------------------------- resolving
+export function resolveScripted(st, answers) {
+  const it = st.stack[st.stack.length - 1]; const s = getScript(it);
+  const keepLog = st.log; const logLen = keepLog.length; st.log = null;
+  const snap = structuredClone(st); st.log = keepLog;
+  st.stack.pop(); st.passes = {};
+  try {
+    E.noteResolved(st, it, true);
+    st.randN = 0;
+    runItem(st, it, s, answers);
+  } catch (e) {
+    restore(st, snap, keepLog, logLen);
+    if (e instanceof Pause) { st.decision = { id: it.id, who: e.who, spec: e.spec, answers, src: it.src, label: it.label || it.src, iid: it.iid }; return; }
+    // a script bug: fall back to resolving it by hand, as in version 1
+    console.error(e);
+    const top = st.stack[st.stack.length - 1]; top.sc = null; top.scriptError = String(e.message || e);
+    E.log(st, it.ctrl, `⚠ Couldn't run ${shortName(it.label || it.src)} automatically (${e.message}). Do it by hand, and please report it.`, { big: true });
+    E.resolveTop(st);
+  }
+}
+function restore(st, snap, keepLog, logLen) {
+  for (const k of Object.keys(st)) delete st[k];
+  Object.assign(st, snap); keepLog.length = logLen; st.log = keepLog;
+}
+export function choose(st, a) {
+  const d = st.decision; if (!d || a.p !== d.who) return;
+  const top = st.stack[st.stack.length - 1]; if (!top || top.id !== d.id) { st.decision = null; return; }
+  st.decision = null;
+  E.resolveTop(st, [...d.answers, a.v]);
+}
+
+function runItem(st, it, s, answers) {
+  const ctx = runCtx(st, it, answers);
+  const label = shortName(it.label || it.src);
+  // targets: if every chosen target is gone or illegal, the spell or ability does nothing
+  if (it.tg && it.targets.length) {
+    const live = it.tg.map((g, gi) => g.filter(t => stillLegal(st, it, gi, t)));
+    ctx._live = live;
+    if (live.every(g => !g.length)) {
+      E.log(st, it.ctrl, `${label} does nothing — its targets are gone`, { auto: true });
+      if (it.kind === 'spell') E.spellAway(st, it);
+      return;
+    }
+  }
+  if (it.kind === 'spell') {
+    E.log(st, it.ctrl, `${label} resolves`);
+    if (E.spellIsPermanent(st, it)) { const extra = (s.enters && s.enters(ctx)) || {}; E.spellToBattlefield(st, it, extra); if (s.after) s.after(ctx); }
+    else { if (s.run) s.run(ctx); if (E.getCard(st, it.iid)?.zone === 'stack' || st.cards[it.iid]?.zone === 'stack') E.spellAway(st, it); }
+    return;
+  }
+  if (s.cond && !s.cond(ctx)) { E.log(st, it.ctrl, `${label}: its condition is no longer true, so nothing happens`, { auto: true }); return; }
+  E.log(st, it.ctrl, `${label}: ${it.kind === 'trigger' ? 'trigger' : 'ability'} resolves`);
+  if (s.run) s.run(ctx);
+}
+
+// ---------------------------------------------------------------- randomness (seeded per action, so replays agree)
+function rand(st) { st.randN = (st.randN || 0) + 1; return E.rng(((st.actSeed >>> 0) ^ Math.imul(st.randN, 2654435761)) >>> 0)(); }
+
+function safe(f, dflt) { try { return f(); } catch (e) { console.error(e); return dflt; } }
+
+// ---------------------------------------------------------------- script context
+const C = (st, iid) => E.getCard(st, iid);
+function baseCtx(st, it) {
+  const ctx = {
+    st, it, me: it.ctrl, src: it.iid, data: it.data || {}, mode: it.mode || [], lki: it.lki || {},
+    get card() { return C(st, it.iid); },
+    get x() { return it.x ?? C(st, it.iid)?.xPaid ?? 0; },
+    get opps() { return E.alive(st).filter(i => i !== it.ctrl); },
+    get players() { return E.alive(st); },
+    c: iid => C(st, iid),
+    name: iid => shortName(E.cname(st, iid)),
+    isCreature: c => !!c && c.zone === 'battlefield' && E.isCreature(st, c),
+    isLand: c => !!c && E.isLand(c),
+    type: (c, t) => !!c && isType(def(c), t),
+    def: c => def(c),
+    pt: c => E.pt(st, c),
+    power: c => (c && c.zone === 'battlefield' ? E.pt(st, c)[0] : 0),
+    kw: c => E.kwOf(st, c),
+    mv: c => E.mvOf(c),
+    counters: c => (c && c.counters) || {},
+    countersTotal: c => Object.values((c && c.counters) || {}).reduce((a, b) => a + (b > 0 ? b : 0), 0),
+    hasCounters: c => Object.values((c && c.counters) || {}).some(v => v > 0),
+    bf: (f = () => true) => st.bf.map(a => C(st, a)).filter(c => c && f(c)),
+    creatures: (f = () => true) => st.bf.map(a => C(st, a)).filter(c => c && E.isCreature(st, c) && f(c)),
+    mine: c => !!c && c.ctrl === it.ctrl,
+    hand: p => st.z[p ?? it.ctrl].hand.slice(),
+    library: p => st.z[p ?? it.ctrl].library.slice(),
+    graveyard: p => st.z[p ?? it.ctrl].graveyard.slice(),
+    pname: p => E.pname(st, p),
+  };
+  return ctx;
+}
+
+function runCtx(st, it, answers) {
+  const ctx = baseCtx(st, it);
+  let k = 0;
+  const me = it.ctrl;
+  const L = (msg, p = me) => E.log(st, p, msg, { auto: true });
+  Object.assign(ctx, {
+    log: L,
+    random: n => Math.floor(rand(st) * n),
+    // ---- asking
+    ask(who, spec) { if (k < answers.length) return answers[k++]; throw new Pause(who, spec); },
+    may(prompt, who = me) { return !!ctx.ask(who, { type: 'yesno', prompt }); },
+    pick(prompt, options, who = me) { const v = ctx.ask(who, { type: 'pick', prompt, options }); return options.some(o => o.v === v) ? v : options[0]?.v; },
+    chooseCards(o) {
+      const opts = o.options.filter(i => C(st, i));
+      if (!opts.length) return [];
+      const min = Math.min(o.min ?? 1, opts.length); const max = Math.min(o.max ?? 1, opts.length);
+      if (!o.always && min === opts.length && max === opts.length) return opts.slice();
+      const v = ctx.ask(o.who ?? me, { type: 'cards', prompt: o.prompt, options: opts, min, max, private: !!o.private, preselect: o.preselect, zone: o.zone });
+      const picked = (Array.isArray(v) ? v : []).filter(i => opts.includes(i));
+      return picked.slice(0, max).length >= min ? picked.slice(0, max) : opts.slice(0, min);
+    },
+    chooseOne(o) { const r = ctx.chooseCards({ ...o, min: o.min ?? 1, max: 1 }); return r[0] ?? null; },
+    number(prompt, min, max, who = me) { if (max <= min) return min; const v = +ctx.ask(who, { type: 'number', prompt, min, max }); return Math.max(min, Math.min(max, isNaN(v) ? min : v)); },
+    // ---- targets (as announced, minus any that became illegal)
+    t(i = 0) { const live = ctx._live ? ctx._live[i] || [] : (it.tg ? it.tg[i] || [] : []); return live.map(t => t.kind === 'player' ? { player: t.id, kind: 'player', id: t.id } : t.kind === 'spell' ? { ...st.stack.find(s => s.id === t.id), kind: 'spell' } : C(st, t.id)).filter(Boolean); },
+    t1(i = 0) { return ctx.t(i)[0] || null; },
+    // ---- effects
+    draw(p = me, n = 1) { if (n > 0) E.draw(st, p, n); },
+    discard(p, iids) { if (!iids.length) return; E.log(st, p, `${E.pname(st, p)} discards ${iids.map(i => shortName(E.cname(st, i))).join(', ')}`, { auto: true }); for (const i of iids) E.move(st, i, 'graveyard'); },
+    gainLife(p, n) { if (n <= 0) return; E.gainLife(st, p, n); L(`${E.pname(st, p)} gains ${n} life → ${st.players[p].life}`, p); },
+    loseLife(p, n) { if (n <= 0) return; E.lifeLoss(st, p, n); L(`${E.pname(st, p)} loses ${n} life → ${st.players[p].life}`, p); },
+    damage(target, n, srcIid = it.iid) {
+      if (n <= 0 || target == null) return 0;
+      const src = C(st, srcIid);
+      const lifelink = src && E.kwOf(st, src).has('lifelink');
+      if (typeof target === 'number' || target.kind === 'player') {
+        const p = typeof target === 'number' ? target : target.id;
+        E.lifeLoss(st, p, n); L(`${shortName(it.src)} deals ${n} damage to ${E.pname(st, p)} → ${st.players[p].life}`);
+        if (lifelink) E.gainLife(st, src.ctrl, n);
+        return n;
+      }
+      const c = target.iid ? target : C(st, target.id);
+      if (!c || c.zone !== 'battlefield') return 0;
+      const dealt = E.dealDamageToCreature(st, src || c, c, n);
+      if (dealt) L(`${shortName(it.src)} deals ${dealt} damage to ${shortName(E.cname(st, c.iid))}`);
+      if (dealt && lifelink) E.gainLife(st, src.ctrl, dealt);
+      return dealt;
+    },
+    counters(c, kinds) { const iid = c?.iid ?? c; return E.putCounters(st, iid, kinds, me); },
+    addCounters(c, kind, n) { if (n > 0) return E.putCounters(st, c?.iid ?? c, { [kind]: n }, me)[kind] || 0; return 0; },
+    removeCounters(c, kind, n) { return E.removeCounters(st, c?.iid ?? c, kind, n); },
+    moveCounters(from, to, kind, n = 1) {
+      const f = C(st, from?.iid ?? from), t = C(st, to?.iid ?? to); if (!f || !t || t.zone !== 'battlefield') return 0;
+      const r = E.removeCounters(st, f.iid, kind, n); if (!r) return 0;
+      L(`Moves ${r} ${kind} counter${r > 1 ? 's' : ''} from ${shortName(E.cname(st, f.iid))} to ${shortName(E.cname(st, t.iid))}`);
+      E.putCounters(st, t.iid, { [kind]: r }, me, true); return r;
+    },
+    chooseCounterKind(c, prompt, who = me) {
+      const kinds = Object.entries(ctx.counters(c)).filter(([, v]) => v > 0).map(([k]) => k);
+      if (kinds.length <= 1) return kinds[0] || null;
+      return ctx.pick(prompt || `Which kind of counter on ${ctx.name(c.iid)}?`, kinds.map(k => ({ v: k, label: `${k} (${c.counters[k]})` })), who);
+    },
+    proliferate(who = me) {
+      const cands = ctx.bf(c => ctx.hasCounters(c)).map(c => c.iid);
+      const pl = E.alive(st).filter(i => st.players[i].poison > 0);
+      if (!cands.length && !pl.length) { L(`${E.pname(st, who)} proliferates: nothing has counters`); return; }
+      const good = c => { const k = Object.keys(c.counters).filter(x => c.counters[x] > 0); const bad = k.every(x => ['stun', '-1/-1', 'vow'].includes(x)); return c.ctrl === who ? !bad : bad; };
+      const pre = cands.filter(i => good(C(st, i)));
+      const picked = ctx.chooseCards({ who, prompt: 'Proliferate: choose permanents to get another counter of each kind', options: cands, min: 0, max: cands.length, preselect: pre, always: true });
+      E.proliferate(st, who, picked, pl.filter(i => i !== who));
+    },
+    support(n) { /* targets carry it */ },
+    destroy(c) { return E.destroy(st, c?.iid ?? c, me); },
+    exile(c, opts = {}) {
+      const iid = c?.iid ?? c; const x = C(st, iid); if (!x) return;
+      const was = x.zone;
+      E.move(st, iid, 'exile', { faceDown: opts.faceDown });
+      const y = C(st, iid);
+      if (y && y.zone === 'exile') { if (opts.until) { const s = C(st, opts.until); y.exiledUntil = { src: opts.until, zc: s?.zc }; } if (opts.faceDown) y.exiledFaceDown = true; }
+      if (!opts.quiet) L(`${shortName(it.src)} exiles ${opts.faceDown ? 'a card face down' : shortName(E.cname(st, iid))}${was === 'graveyard' ? ' from a graveyard' : ''}${opts.until ? ` until ${shortName(E.cname(st, opts.until))} leaves the battlefield` : ''}`);
+    },
+    bounce(c) { const iid = c?.iid ?? c; L(`${shortName(E.cname(st, iid))} returns to its owner's hand`); E.move(st, iid, 'hand'); },
+    toHand(c) { const iid = c?.iid ?? c; L(`${shortName(E.cname(st, iid))} goes to ${E.pname(st, C(st, iid).owner)}'s hand`); E.move(st, iid, 'hand'); },
+    toLibrary(c, pos) { const iid = c?.iid ?? c; L(`${shortName(E.cname(st, iid))} goes to the ${pos === 'bottom' ? 'bottom' : 'top'} of its owner's library`); E.move(st, iid, 'library', { pos }); },
+    toBattlefield(c, opts = {}) { const iid = c?.iid ?? c; E.move(st, iid, 'battlefield', { ctrl: opts.ctrl ?? me, tapped: opts.tapped, extraCounters: opts.counters }); L(`${shortName(E.cname(st, iid))} enters the battlefield${opts.tapped ? ' tapped' : ''}`); },
+    toGraveyard(c) { E.move(st, c?.iid ?? c, 'graveyard'); },
+    sacrifice(c) { const iid = c?.iid ?? c; L(`${E.pname(st, C(st, iid).ctrl)} sacrifices ${shortName(E.cname(st, iid))}`); E.move(st, iid, 'graveyard'); },
+    tap(c) { const x = C(st, c?.iid ?? c); if (x) { x.tapped = true; L(`${shortName(E.cname(st, x.iid))} becomes tapped`); } },
+    untap(c) { const x = C(st, c?.iid ?? c); if (x) x.tapped = false; },
+    eot(c, mod) { const x = C(st, c?.iid ?? c); if (!x || x.zone !== 'battlefield') return; x.eot.push(mod); },
+    pump(c, p, t, kw = []) { const x = C(st, c?.iid ?? c); if (!x || x.zone !== 'battlefield') return; x.eot.push({ p, t, kw }); L(`${shortName(E.cname(st, x.iid))} gets ${p >= 0 ? '+' : ''}${p}/${t >= 0 ? '+' : ''}${t}${kw.length ? ' and ' + kw.join(', ') : ''} until end of turn`); },
+    grant(c, kw) { const x = C(st, c?.iid ?? c); if (!x || x.zone !== 'battlefield') return; x.eot.push({ kw }); L(`${shortName(E.cname(st, x.iid))} gains ${kw.map(k => k === 'unblockable' ? "can't be blocked" : k).join(', ')} until end of turn`); },
+    fight(a, b) { const A = C(st, a?.iid ?? a), B = C(st, b?.iid ?? b); if (!A || !B || A.zone !== 'battlefield' || B.zone !== 'battlefield') return; L(`${shortName(E.cname(st, A.iid))} fights ${shortName(E.cname(st, B.iid))}`); const pa = E.pt(st, A)[0], pb = E.pt(st, B)[0]; E.dealDamageToCreature(st, A, B, pa); E.dealDamageToCreature(st, B, A, pb); },
+    token(name, n = 1, opts = {}) { const id = E.tokenIdByName(name, opts.hint); if (!id) { L(`(couldn't find a ${name} token)`); return []; } return E.createToken(st, opts.ctrl ?? me, id, n, opts); },
+    investigate(p = me, n = 1) { return ctx.token('Clue', n, { ctrl: p }); },
+    treasure(p = me, n = 1) { return ctx.token('Treasure', n, { ctrl: p }); },
+    shuffle(p = me) { E.shuffleArr(st.z[p].library, (rand(st) * 4294967296) >>> 0); L(`${E.pname(st, p)} shuffles their library`, p); },
+    mill(p, n) { return E.mill(st, p, n); },
+    reveal(iids, p = me) { if (!iids.length) return; st.reveal = { by: p, iids, seq: st.seq }; iids.forEach(i => { const c = C(st, i); if (c) c.revealed = st.seq; }); L(`${E.pname(st, p)} reveals ${iids.map(i => shortName(def(C(st, i)).name)).join(', ')}`, p); },
+    search(o) {
+      const who = o.who ?? me;
+      const opts = st.z[who].library.filter(i => o.filter(C(st, i)));
+      L(`${E.pname(st, who)} searches their library${o.what ? ' for ' + o.what : ''}`, who);
+      let got = [];
+      if (opts.length) got = ctx.chooseCards({ who, prompt: o.prompt || `Search: choose ${o.max > 1 ? 'up to ' + o.max + ' cards' : 'a card'}${o.what ? ' (' + o.what + ')' : ''}`, options: [...new Set(opts.map(i => C(st, i).name))].length < opts.length ? dedupe(st, opts) : opts, min: 0, max: o.max ?? 1, private: true, zone: 'library', always: true });
+      if (!got.length) L(`${E.pname(st, who)} doesn't find ${o.what ? 'a ' + o.what : 'anything'}`, who);
+      for (const i of got) {
+        if (o.reveal) ctx.reveal([i], who);
+        if (o.to === 'battlefield') ctx.toBattlefield(i, { ctrl: who, tapped: o.tapped });
+        else { E.move(st, i, o.to || 'hand'); L(`${E.pname(st, who)} puts ${o.reveal ? shortName(E.cname(st, i)) : 'a card'} into their hand`, who); }
+      }
+      if (o.shuffle !== false) ctx.shuffle(who);
+      return got;
+    },
+    scry(n, who = me) {
+      const lib = st.z[who].library; const top = lib.slice(-n).reverse(); if (!top.length) return;
+      const v = ctx.ask(who, { type: 'arrange', prompt: `Scry ${n}: keep on top (in order) or put on the bottom`, cards: top, piles: ['top', 'bottom'], private: true });
+      applyArrange(st, who, top, v, 'scry');
+    },
+    surveil(n, who = me) {
+      const lib = st.z[who].library; const top = lib.slice(-n).reverse(); if (!top.length) return;
+      const v = ctx.ask(who, { type: 'arrange', prompt: `Surveil ${n}: keep on top (in order) or put into your graveyard`, cards: top, piles: ['top', 'graveyard'], private: true });
+      applyArrange(st, who, top, v, 'surveil');
+    },
+    explore(c) {
+      const x = C(st, c?.iid ?? c); const p = x ? x.ctrl : me; const lib = st.z[p].library; if (!lib.length) return;
+      const topId = lib[lib.length - 1]; const top = C(st, topId);
+      ctx.reveal([topId], p);
+      if (E.isLand(top)) { E.move(st, topId, 'hand'); L(`${shortName(def(top).name)} is a land, so it goes to ${E.pname(st, p)}'s hand`, p); return; }
+      if (x && x.zone === 'battlefield') E.putCounters(st, x.iid, { '+1/+1': 1 }, p);
+      if (ctx.may(`${shortName(def(x || {}).name || 'It')} explores: put ${shortName(def(top).name)} into your graveyard? (No keeps it on top)`, p)) { E.move(st, topId, 'graveyard'); L(`${E.pname(st, p)} puts ${shortName(def(top).name)} into their graveyard`, p); }
+    },
+    counterSpell(sp) { const idx = st.stack.findIndex(s => s.id === sp.id); if (idx < 0) return false; const [item] = st.stack.splice(idx, 1); if (item.kind === 'spell') { const c = C(st, item.iid); if (c) { c.zone = 'stack'; E.move(st, item.iid, 'graveyard'); } } L(`${shortName(item.label || item.src)} is countered`); return true; },
+    castFree(iid) { E.castSpell(st, { p: me, iid, free: true, sfx: 'f' + it.id }); },
+    reflexive(key, data = {}, text) { const c = C(st, it.iid) || { iid: it.iid, ctrl: me, owner: me, name: it.src }; E.pushTrigger(st, c, text || 'When you do…', shortName(it.src), { sc: { card: it.sc.card, key }, data: { ...ctx.data, ...data }, ctrl: me }); },
+    delayed(c, key, data = {}, text, why) { const x = C(st, c?.iid ?? c) || { iid: c, ctrl: me, owner: me }; E.pushTrigger(st, x, text || 'Delayed trigger', why || shortName(it.src), { sc: { card: it.sc.card, key }, data, ctrl: me }); },
+  });
+  return ctx;
+}
+function dedupe(st, opts) { return opts; }
+function applyArrange(st, who, cards, v, verb) {
+  const piles = v && typeof v === 'object' ? v : { top: cards };
+  const top = (piles.top || []).filter(i => cards.includes(i));
+  const rest = cards.filter(i => !top.includes(i));
+  const bottom = (piles.bottom || []).filter(i => rest.includes(i));
+  const gy = (piles.graveyard || []).filter(i => rest.includes(i));
+  const unplaced = rest.filter(i => !bottom.includes(i) && !gy.includes(i));
+  const lib = st.z[who].library;
+  for (const i of cards) { const k = lib.indexOf(i); if (k >= 0) lib.splice(k, 1); }
+  const finalTop = [...top, ...unplaced];
+  lib.push(...finalTop.slice().reverse());
+  lib.unshift(...bottom);
+  for (const i of gy) { const c = E.getCard(st, i); c.zone = 'library'; lib.push(i); E.move(st, i, 'graveyard'); }
+  const parts = [];
+  if (finalTop.length) parts.push(`${finalTop.length} on top`);
+  if (bottom.length) parts.push(`${bottom.length} on the bottom`);
+  if (gy.length) parts.push(`${gy.map(i => shortName(E.cname(st, i))).join(', ')} into the graveyard`);
+  E.log(st, who, `${E.pname(st, who)} ${verb === 'scry' ? 'scries' : 'surveils'} ${cards.length}: ${parts.join(', ')}`, { auto: true });
+}
+
+// ---------------------------------------------------------------- what the UI shows
+// The decision currently waiting, if any: { who, kind:'announce'|'resolve', itemId, title, spec }
+export function currentDecision(st) {
+  if (!st.auto) return null;
+  if (st.decision) return { who: st.decision.who, kind: 'resolve', itemId: st.decision.id, title: st.decision.label, iid: st.decision.iid, spec: st.decision.spec };
+  const pa = pendingAnnounce(st);
+  if (pa) return { who: pa.who, kind: 'announce', step: pa.step, itemId: pa.item.id, title: pa.item.label || pa.item.src, iid: pa.item.iid, spec: pa.spec };
+  return null;
+}
+// Can a creature block an attacker? Returns null if fine, else the reason.
+export function blockProblem(st, blocker, attacker) {
+  const kb = E.kwOf(st, blocker), ka = E.kwOf(st, attacker);
+  if (ka.has('unblockable')) return `${shortName(def(attacker).name)} can't be blocked`;
+  if (ka.has('flying') && !kb.has('flying') && !kb.has('reach')) return `${shortName(def(attacker).name)} has flying`;
+  if (ka.has('islandwalk') && st.bf.some(a => { const e = E.getCard(st, a); return e.ctrl === blocker.ctrl && /Island/.test(def(e).type || ''); })) return `${shortName(def(attacker).name)} has islandwalk`;
+  if (/can't block/i.test(def(blocker).text || '') && !/can't block (?:creatures|this turn)/.test(def(blocker).text || '')) return `${shortName(def(blocker).name)} can't block`;
+  return null;
+}

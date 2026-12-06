@@ -1,21 +1,23 @@
 // Deterministic, event-sourced game engine. State = reduce(actions). Never uses Math.random or Date.
-import { DB, def, isType, isPermanentCard, parseCost, manaAbilities, keywords, grantsFromAttachment, entersTapped, entersWithCounters, triggers, sagaChapters, shortName, COLORS } from './cards.js';
+import { DB, def, isType, isPermanentCard, parseCost, manaAbilities, keywords, grantsFromAttachment, entersTapped, entersWithCounters, triggers, sagaChapters, shortName, COLORS, activatedAbilities } from './cards.js';
+import * as A from './auto.js';
 
 export const STEPS = ['untap', 'upkeep', 'draw', 'main1', 'combat', 'attackers', 'blockers', 'damage', 'endcombat', 'main2', 'end', 'cleanup'];
 export const STEP_LABEL = { untap: 'Untap', upkeep: 'Upkeep', draw: 'Draw', main1: 'Main 1', combat: 'Begin combat', attackers: 'Attack', blockers: 'Block', damage: 'Damage', endcombat: 'End combat', main2: 'Main 2', end: 'End step', cleanup: 'Cleanup' };
 
-function rng(seed) { let a = seed >>> 0; return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
-function shuffleArr(arr, seed) { const r = rng(seed); for (let i = arr.length - 1; i > 0; i--) { const j = Math.floor(r() * (i + 1)); [arr[i], arr[j]] = [arr[j], arr[i]]; } return arr; }
+export function rng(seed) { let a = seed >>> 0; return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+export function shuffleArr(arr, seed) { const r = rng(seed); for (let i = arr.length - 1; i > 0; i--) { const j = Math.floor(r() * (i + 1)); [arr[i], arr[j]] = [arr[j], arr[i]]; } return arr; }
 
 // ---------------- state helpers ----------------
 export function newState() {
-  return { seq: 0, players: [], cards: {}, z: {}, bf: [], stack: [], turn: { n: 0, active: 0, step: 'setup' }, passes: {}, combat: null, log: [], nextId: 1, over: false, winner: null, phase: 'setup', reveal: null, spells: {}, events: [] };
+  return { seq: 0, players: [], cards: {}, z: {}, bf: [], stack: [], turn: { n: 0, active: 0, step: 'setup' }, passes: {}, combat: null, log: [], nextId: 1, over: false, winner: null, phase: 'setup', reveal: null, spells: {}, events: [], auto: false, decision: null };
 }
 const C = (st, iid) => st.cards[iid];
+export const getCard = C;
 export const alive = st => st.players.map((p, i) => i).filter(i => !st.players[i].lost);
 export function pname(st, i) { return st.players[i]?.name || 'Player ' + (i + 1); }
-function cname(st, iid) { const c = C(st, iid); if (!c) return 'a card'; const d = def(c); return c.token && !c.copyOf ? d.name + ' token' : c.copyOf && c.token ? d.name + ' (copy)' : d.name; }
-function log(st, p, msg, extra) { st.log.push({ s: st.seq, p, msg, ...extra }); }
+export function cname(st, iid) { const c = C(st, iid); if (!c) return 'a card'; const d = def(c); return c.token && !c.copyOf ? d.name + ' token' : c.copyOf && c.token ? d.name + ' (copy)' : d.name; }
+export function log(st, p, msg, extra) { st.log.push({ s: st.seq, p, msg, ...extra }); }
 function zoneArr(st, c, zone) { if (zone === 'battlefield') return st.bf; if (zone === 'stack') return null; return st.z[c.owner]?.[zone]; }
 export function zoneOf(st, p, zone) { return st.z[p][zone]; }
 
@@ -58,7 +60,7 @@ export function kwOf(st, c) {
   if (d.name === 'Lyse Hext' && (st.spells[c.ctrl]?.noncreature || 0) >= 2) k.add('double strike');
   return k;
 }
-function isModified(st, c) { return Object.values(c.counters || {}).some(v => v > 0) || st.bf.some(a => C(st, a)?.attachedTo === c.iid && C(st, a).ctrl === c.ctrl); }
+export function isModified(st, c) { return Object.values(c.counters || {}).some(v => v > 0) || st.bf.some(a => C(st, a)?.attachedTo === c.iid && C(st, a).ctrl === c.ctrl); }
 
 export function pt(st, c) {
   const d = def(c);
@@ -102,17 +104,18 @@ function removeFrom(st, c) {
 // Move a card. opts: {ctrl, pos:'top'|'bottom'|index, tapped, quiet, by, noCmdRedirect, faceDown}
 export function move(st, iid, to, opts = {}) {
   const c = C(st, iid); if (!c) return;
-  const from = c.zone;
+  const from = c.zone; const asked = to;
   if (c.isCmd && !opts.noCmdRedirect && ['graveyard', 'exile'].includes(to) && from !== 'command') {
     log(st, c.owner, `${cname(st, iid)} goes to the command zone instead`, { auto: true });
     to = 'command';
   }
-  if (from === 'battlefield' && to !== 'battlefield') leaveBattlefield(st, c, to);
+  if (from === 'battlefield' && to !== 'battlefield') leaveBattlefield(st, c, asked);
   removeFrom(st, c);
   if (c.token && from === 'battlefield' && to !== 'battlefield') { delete st.cards[iid]; return; }
   if (c.token && to !== 'battlefield' && to !== 'stack') { delete st.cards[iid]; return; }
-  c.zone = to; c.revealed = false;
+  c.zone = to; c.revealed = false; c.zc = (c.zc || 0) + 1;
   if (to === 'battlefield') {
+    c.enteredTurn = st.turn.n; c.monstrous = false; c.copyOf = opts.copyOf ?? (c.token ? c.copyOf : null); c.copyExcept = null;
     c.ctrl = opts.ctrl ?? c.ctrl ?? c.owner; c.tapped = !!opts.tapped; c.sick = true; c.damage = 0; c.dt = false; c.eot = []; c.mods = c.mods || [];
     c.faceDown = !!opts.faceDown;
     st.bf.push(iid);
@@ -129,23 +132,37 @@ export function move(st, iid, to, opts = {}) {
 
 function leaveBattlefield(st, c, to) {
   const d = def(c);
+  const had = Object.fromEntries(Object.entries(c.counters || {}).filter(([, v]) => v > 0));
+  const hadAny = Object.keys(had).length > 0;
+  const subj = { subject: c.iid, counters: had, zc: (c.zc || 0) + 1, wasCreature: isCreature(st, c), token: !!c.token, name: d.name };
   // dies triggers
   if (to === 'graveyard' && isCreature(st, c)) {
     fireCard(st, c, 'dies');
     for (const a of st.bf) { const e = C(st, a); if (!e || e.iid === c.iid) continue; for (const tr of triggers(def(e))) {
       if (tr.ev === 'yourCreatureDies' && e.ctrl === c.ctrl && (!tr.other || e.iid !== c.iid)) {
         if (def(e).name === 'Luminous Broodmoth' && kwOf(st, c).has('flying')) continue;
-        pushTrigger(st, e, tr.text, `${shortName(cname(st, c.iid))} died`);
+        pushTrigger(st, e, tr, `${shortName(cname(st, c.iid))} died`, { data: subj });
       }
-      if (tr.ev === 'anyCreatureDies') pushTrigger(st, e, tr.text, `${shortName(cname(st, c.iid))} died`, { oncePerTurn: /only once each turn/.test(tr.text) });
+      if (tr.ev === 'anyCreatureDies') pushTrigger(st, e, tr, `${shortName(cname(st, c.iid))} died`, { oncePerTurn: /only once each turn/.test(tr.text), data: subj });
     } }
+    if (st.auto && c.returnOnDeath === st.turn.n) pushTrigger(st, c, 'When that creature dies this turn, return that card to its owner\'s hand.', 'Together Forever', { sc: { card: 'Together Forever', key: 'delayed' }, data: subj });
   }
-  if (Object.values(c.counters || {}).some(v => v > 0)) for (const a of st.bf) { const e = C(st, a); if (e && e.iid !== c.iid && e.ctrl === c.ctrl) for (const tr of triggers(def(e))) if (tr.ev === 'yourPermLeaves' && /had counters|Resourceful/.test(tr.text + def(e).name)) pushTrigger(st, e, tr.text, `${shortName(cname(st, c.iid))} left with counters: ${fmtCounters(c.counters)}`); }
-  if (to === 'graveyard' && !c.token) for (const a of st.bf) { const e = C(st, a); if (e && e.iid !== c.iid && e.ctrl === c.owner) for (const tr of triggers(def(e))) if (tr.ev === 'yourPermLeaves' && /put into a graveyard/.test(tr.text)) pushTrigger(st, e, tr.text, `${shortName(cname(st, c.iid))} went to the graveyard`); }
+  if (hadAny) for (const a of st.bf) { const e = C(st, a); if (e && e.iid !== c.iid && e.ctrl === c.ctrl) for (const tr of triggers(def(e))) if (tr.ev === 'yourPermLeaves' && /had counters|Resourceful/.test(tr.text + def(e).name)) pushTrigger(st, e, tr, `${shortName(cname(st, c.iid))} left with counters: ${fmtCounters(c.counters)}`, { data: subj }); }
+  if (to === 'graveyard') for (const a of st.bf) { const e = C(st, a); if (e && e.iid !== c.iid && e.ctrl === c.ctrl) for (const tr of triggers(def(e))) if (tr.ev === 'yourPermLeaves' && /put into a graveyard/.test(tr.text)) { if (/if it had one or more counters/.test(tr.text) && !hadAny) continue; pushTrigger(st, e, tr, `${shortName(cname(st, c.iid))} went to the graveyard`, { data: subj }); } }
   // detach things attached to it
   for (const a of st.bf) { const e = C(st, a); if (e && e.attachedTo === c.iid) e.attachedTo = null; }
-  c.attachedTo = null; c.tapped = false; c.counters = {}; c.damage = 0; c.dt = false; c.eot = []; c.mods = []; c.base = null; c.animated = false; c.attacking = null; c.blocking = null; c.eotBase = null;
+  c.attachedTo = null; c.tapped = false; c.counters = {}; c.damage = 0; c.dt = false; c.eot = []; c.mods = []; c.base = null; c.animated = false; c.attacking = null; c.blocking = null; c.eotBase = null; c.preventToCounters = false; c.monstrous = false;
   if (st.combat) { delete st.combat.attackers[c.iid]; delete st.combat.blocks[c.iid]; for (const k in st.combat.blocks) if (st.combat.blocks[k] === c.iid) delete st.combat.blocks[k]; }
+  // "until this leaves the battlefield" exiles come back
+  const back = Object.values(st.cards).filter(x => x.zone === 'exile' && x.exiledUntil && x.exiledUntil.src === c.iid && x.exiledUntil.zc === c.zc);
+  if (back.length) st.pendingReturns = (st.pendingReturns || []).concat(back.map(x => x.iid));
+}
+function flushReturns(st) {
+  while (st.pendingReturns && st.pendingReturns.length) {
+    const iid = st.pendingReturns.shift(); const x = C(st, iid); if (!x || x.zone !== 'exile') continue;
+    x.exiledUntil = null; move(st, iid, 'battlefield', { ctrl: x.owner });
+    log(st, x.owner, `${shortName(cname(st, iid))} returns to the battlefield`, { auto: true });
+  }
 }
 
 function enterBattlefield(st, c, opts) {
@@ -161,23 +178,71 @@ function enterBattlefield(st, c, opts) {
   if (!opts.tapped && opts.entersTapped !== false && entersTapped(d, ctx)) c.tapped = true;
   if (st.bf.some(a => { const e = C(st, a); return e.ctrl !== c.ctrl && def(e).name === 'Authority of the Consuls'; }) && isCreature(st, c)) c.tapped = true;
   const ec = entersWithCounters(d, opts.x || 0);
-  for (const k in ec) c.counters[k] = (c.counters[k] || 0) + ec[k];
-  if (opts.extraCounters) for (const k in opts.extraCounters) c.counters[k] = (c.counters[k] || 0) + opts.extraCounters[k];
-  if (!c.token && isCreature(st, c) && c.iid) for (const a of st.bf) { const e = C(st, a); if (e.ctrl === c.ctrl && e.iid !== c.iid && def(e).name === "Tromell, Seymour's Butler") c.counters['+1/+1'] = (c.counters['+1/+1'] || 0) + 1; }
-  if (isCreature(st, c) && hasHardenedScales(st, c.ctrl) && c.counters['+1/+1']) c.counters['+1/+1'] += hasHardenedScales(st, c.ctrl);
-  if (c.kicks) c.counters.charge = c.kicks;
+  const add = {};
+  for (const k in ec) add[k] = (add[k] || 0) + ec[k];
+  if (opts.extraCounters) for (const k in opts.extraCounters) add[k] = (add[k] || 0) + opts.extraCounters[k];
+  if (!c.token && isCreature(st, c) && c.iid) for (const a of st.bf) { const e = C(st, a); if (e.ctrl === c.ctrl && e.iid !== c.iid && def(e).name === "Tromell, Seymour's Butler") add['+1/+1'] = (add['+1/+1'] || 0) + 1; }
+  if (isCreature(st, c) && add['+1/+1']) add['+1/+1'] += hasHardenedScales(st, c.ctrl);
+  if (c.kicks) add.charge = c.kicks;
+  for (const k in add) if (add[k] > 0) c.counters[k] = (c.counters[k] || 0) + add[k];
+  c.xPaid = opts.x || 0;
   if (opts.quiet) return;
+  const put = Object.fromEntries(Object.entries(add).filter(([k, v]) => v > 0 && k !== 'lore'));
+  if (Object.keys(put).length) notePut(st, c, put, c.ctrl);
   // triggers
   fireCard(st, c, 'etb');
-  const sg = sagaChapters(d); if (sg && c.counters.lore) pushTrigger(st, c, `Chapter ${roman(c.counters.lore)} — ${sg.ch[c.counters.lore] || ''}`, 'Saga');
-  if (isLand(c)) fireAll(st, 'landfall', e => e.ctrl === c.ctrl, `${shortName(d.name)} entered`);
+  const sg = sagaChapters(d); if (sg && c.counters.lore) pushTrigger(st, c, `Chapter ${roman(c.counters.lore)} — ${sg.ch[c.counters.lore] || ''}`, 'Saga', { ev: 'saga' + c.counters.lore });
+  const subj = { subject: c.iid, zc: c.zc };
+  if (isLand(c)) fireAll(st, 'landfall', e => e.ctrl === c.ctrl, `${shortName(d.name)} entered`, subj);
   if (isCreature(st, c)) {
+    const [cp, ct] = pt(st, c);
     for (const a of st.bf) { const e = C(st, a); if (!e) continue; for (const tr of triggers(def(e))) {
-      if (tr.ev === 'creatureEnters' && e.ctrl === c.ctrl && (!tr.other || e.iid !== c.iid) && !(e.iid === c.iid && /^Whenever another|other/.test(tr.text) )) { if (e.iid === c.iid && tr.other) continue; pushTrigger(st, e, tr.text, `${shortName(cname(st, c.iid))} entered`); }
-      if (tr.ev === 'oppCreatureEnters' && e.ctrl !== c.ctrl) pushTrigger(st, e, tr.text, `${shortName(cname(st, c.iid))} entered`);
-    } }
+      if (tr.ev === 'creatureEnters' && e.ctrl === c.ctrl && (!tr.other || e.iid !== c.iid) && !(e.iid === c.iid && /^Whenever another|other/.test(tr.text) )) { if (e.iid === c.iid && tr.other) continue; pushTrigger(st, e, tr, `${shortName(cname(st, c.iid))} entered`, { data: subj }); }
+      if (tr.ev === 'oppCreatureEnters' && e.ctrl !== c.ctrl) pushTrigger(st, e, tr, `${shortName(cname(st, c.iid))} entered`, { data: subj });
+    }
+      // evolve
+      if (e.iid !== c.iid && e.ctrl === c.ctrl && isCreature(st, e) && kwOf(st, e).has('evolve')) { const [ep, et] = pt(st, e); if (cp > ep || ct > et) pushTrigger(st, e, 'Evolve — put a +1/+1 counter on this creature (a bigger creature entered).', `${shortName(cname(st, c.iid))} entered`, { ev: 'evolve', data: subj }); }
+    }
   }
   if (/Equipment/.test(d.type || '')) fireAll(st, 'equipmentEnters', e => e.ctrl === c.ctrl, `${shortName(d.name)} entered`);
+}
+// Counters were put on a permanent (as it entered or later): record it and fire "counters" triggers.
+function notePut(st, c, kinds, by) {
+  st.counterPut = st.counterPut || {};
+  if (isCreature(st, c)) st.counterPut[by] = true;
+  c.ctrTurn = st.turn.n;
+  const total = Object.values(kinds).reduce((x, y) => x + y, 0); if (!total) return;
+  for (const a of st.bf) { const e = C(st, a); if (!e) continue; for (const tr of triggers(def(e))) {
+    if (tr.ev !== 'counters') continue;
+    if (/^Whenever a \+1\/\+1 counter is put on this creature/.test(tr.text)) { if (e.iid === c.iid && kinds['+1/+1']) for (let k = 0; k < kinds['+1/+1']; k++) pushTrigger(st, e, tr, 'a +1/+1 counter was put on it', { data: { subject: c.iid } }); continue; }
+    if (e.ctrl !== by || !isCreature(st, c)) continue;
+    if (/creature you don't control/.test(tr.text)) { if (c.ctrl !== by) pushTrigger(st, e, tr, `counters on ${shortName(cname(st, c.iid))}`, { data: { subject: c.iid } }); continue; }
+    if (/Whenever you put one or more counters on a creature/.test(tr.text)) pushTrigger(st, e, tr, `counters on ${shortName(cname(st, c.iid))}`, { data: { subject: c.iid } });
+  } }
+}
+// Put counters on a permanent: applies Hardened Scales and fires triggers. kinds: {kind: n}. Returns what was added.
+export function putCounters(st, iid, kinds, by, quiet) {
+  const c = C(st, iid); if (!c || c.zone !== 'battlefield') return {};
+  const add = {};
+  for (const [k, n0] of Object.entries(kinds)) { let n = n0; if (n <= 0) continue; if (k === '+1/+1' && isCreature(st, c)) n += hasHardenedScales(st, c.ctrl); add[k] = n; c.counters[k] = (c.counters[k] || 0) + n; }
+  if (!Object.keys(add).length) return add;
+  if (!quiet) log(st, by, `${shortName(cname(st, iid))} gets ${fmtCounters(add)} counter${Object.values(add).reduce((x, y) => x + y, 0) > 1 ? 's' : ''}`, { auto: true });
+  notePut(st, c, add, by);
+  return add;
+}
+export function removeCounters(st, iid, kind, n) { const c = C(st, iid); if (!c) return 0; const have = c.counters[kind] || 0; const r = Math.min(have, n); c.counters[kind] = have - r; if (!c.counters[kind]) delete c.counters[kind]; return r; }
+export function proliferate(st, by, iids, players) {
+  const names = [];
+  for (const i of iids) { const c = C(st, i); if (!c || c.zone !== 'battlefield') continue; const kinds = {}; for (const k of Object.keys(c.counters)) if (c.counters[k] > 0) kinds[k] = 1; if (Object.keys(kinds).length) { putCounters(st, i, kinds, by, true); names.push(shortName(cname(st, i))); } }
+  for (const pi of players) { if (st.players[pi].poison > 0) { st.players[pi].poison++; names.push(pname(st, pi) + ' (poison)'); } }
+  log(st, by, `${pname(st, by)} proliferates: ${names.join(', ') || 'nothing'}`);
+}
+// Destroy: indestructible survives; a shield counter is removed instead.
+export function destroy(st, iid, by) {
+  const c = C(st, iid); if (!c || c.zone !== 'battlefield') return false;
+  if (kwOf(st, c).has('indestructible')) { log(st, by, `${shortName(cname(st, iid))} is indestructible`, { auto: true }); return false; }
+  if (c.counters?.shield) { c.counters.shield--; if (!c.counters.shield) delete c.counters.shield; log(st, by, `${shortName(cname(st, iid))} loses a shield counter instead of being destroyed`, { auto: true }); return false; }
+  move(st, iid, 'graveyard'); return true;
 }
 function hasHardenedScales(st, p) { return st.bf.filter(a => { const e = C(st, a); return e.ctrl === p && def(e).name === 'Hardened Scales'; }).length; }
 const roman = n => ['', 'I', 'II', 'III', 'IV', 'V', 'VI'][n] || n;
@@ -185,13 +250,17 @@ export const fmtCounters = cn => Object.entries(cn || {}).filter(([, v]) => v).m
 
 // ---------------- triggers (reminders on the stack) ----------------
 export function pushTrigger(st, c, text, why, extra = {}) {
+  let ev = extra.ev; if (text && typeof text === 'object') { ev = ev || text.ev; text = text.text; }
   if (extra.oncePerTurn) { st.once = st.once || {}; const k = c.iid + text; if (st.once[k] === st.turn.n) return; st.once[k] = st.turn.n; }
   st.trigN = (st.trigN || 0) + 1;
-  st.stack.push({ id: 't' + st.trigN, kind: 'trigger', iid: c.iid, src: def(c).name, img: def(c).img, ctrl: c.ctrl ?? c.owner, text, why });
+  const item = { id: 't' + st.trigN, kind: 'trigger', iid: c.iid, src: def(c).name, img: def(c).img, ctrl: extra.ctrl ?? c.ctrl ?? c.owner, text, why, ev };
+  if (extra.data) item.data = extra.data;
+  if (st.auto && A.prepareTrigger(st, item, c, extra) === false) return;
+  st.stack.push(item);
   st.passes = {};
 }
-function fireCard(st, c, ev, why) { for (const tr of triggers(def(c))) if (tr.ev === ev) pushTrigger(st, c, tr.text, why); }
-function fireAll(st, ev, filter, why) { for (const a of st.bf.slice()) { const e = C(st, a); if (!e || !filter(e)) continue; for (const tr of triggers(def(e))) if (tr.ev === ev) pushTrigger(st, e, tr.text, why); } }
+function fireCard(st, c, ev, why, data) { for (const tr of triggers(def(c))) if (tr.ev === ev) pushTrigger(st, c, tr, why, { data }); }
+function fireAll(st, ev, filter, why, data) { for (const a of st.bf.slice()) { const e = C(st, a); if (!e || !filter(e)) continue; for (const tr of triggers(def(e))) if (tr.ev === ev) pushTrigger(st, e, tr, why, { data }); } }
 
 // ---------------- setup ----------------
 function setup(st, a) {
@@ -207,12 +276,13 @@ function setup(st, a) {
     shuffleArr(st.z[i].library, (a.seed + i * 7919) >>> 0);
   });
   st.first = a.first % st.players.length;
+  st.auto = !!a.auto;
   st.players.forEach((p, i) => draw(st, i, 7, true));
   st.phase = 'mulligan';
   log(st, null, `Game set up. ${pname(st, st.first)} goes first. Everyone draws seven.`);
 }
 
-function draw(st, p, n, quiet) {
+export function draw(st, p, n, quiet) {
   const lib = st.z[p].library; let drawn = 0;
   for (let i = 0; i < n; i++) {
     if (!lib.length) { st.players[p].emptyDraw = true; break; }
@@ -220,8 +290,8 @@ function draw(st, p, n, quiet) {
     if (st.phase === 'play') {
       st.drawsThisTurn = st.drawsThisTurn || {}; st.drawsThisTurn[p] = (st.drawsThisTurn[p] || 0) + 1;
       for (const a of st.bf) { const e = C(st, a); for (const tr of triggers(def(e))) {
-        if (tr.ev === 'youDraw' && e.ctrl === p) pushTrigger(st, e, tr.text, 'you drew a card');
-        if (tr.ev === 'oppDraw' && e.ctrl !== p && st.turn.active !== p) pushTrigger(st, e, tr.text, `${pname(st, p)} drew off-turn`, { oncePerTurn: true });
+        if (tr.ev === 'youDraw' && e.ctrl === p) pushTrigger(st, e, tr, 'you drew a card', { data: { player: p } });
+        if (tr.ev === 'oppDraw' && e.ctrl !== p && st.turn.active !== p) pushTrigger(st, e, tr, `${pname(st, p)} drew off-turn`, { oncePerTurn: true });
       } }
     }
   }
@@ -247,26 +317,26 @@ function enterStep(st, step) {
   const p = st.turn.active;
   st.players.forEach(pl => pl.pool = {});
   if (step === 'upkeep') {
-    for (const a of st.bf.slice()) { const e = C(st, a); if (!e) continue; for (const tr of triggers(def(e))) if (tr.ev === 'upkeep' && (tr.whose === 'each' || e.ctrl === p)) pushTrigger(st, e, tr.text, 'upkeep'); }
+    for (const a of st.bf.slice()) { const e = C(st, a); if (!e) continue; for (const tr of triggers(def(e))) if (tr.ev === 'upkeep' && (tr.whose === 'each' || e.ctrl === p)) pushTrigger(st, e, tr, 'upkeep'); }
   }
   if (step === 'draw') {
     const twoPlayerFirst = st.turn.n === 1 && st.players.length === 2;
     if (!twoPlayerFirst) draw(st, p, 1);
-    for (const a of st.bf.slice()) { const e = C(st, a); if (!e || e.ctrl !== p) continue; for (const tr of triggers(def(e))) if (tr.ev === 'drawStep') pushTrigger(st, e, tr.text, 'draw step'); }
+    for (const a of st.bf.slice()) { const e = C(st, a); if (!e || e.ctrl !== p) continue; for (const tr of triggers(def(e))) if (tr.ev === 'drawStep') pushTrigger(st, e, tr, 'draw step'); }
   }
   if (step === 'main1') {
     // sagas: add lore counter after draw step
-    for (const a of st.bf.slice()) { const e = C(st, a); if (!e || e.ctrl !== p) continue; const sg = sagaChapters(def(e)); if (sg) { e.counters.lore = (e.counters.lore || 0) + 1; pushTrigger(st, e, `Chapter ${roman(e.counters.lore)} — ${sg.ch[e.counters.lore] || ''}`, 'Saga'); } }
+    for (const a of st.bf.slice()) { const e = C(st, a); if (!e || e.ctrl !== p) continue; const sg = sagaChapters(def(e)); if (sg) { e.counters.lore = (e.counters.lore || 0) + 1; pushTrigger(st, e, `Chapter ${roman(e.counters.lore)} — ${sg.ch[e.counters.lore] || ''}`, 'Saga', { ev: 'saga' + e.counters.lore }); } }
   }
   if (step === 'combat') {
-    for (const a of st.bf.slice()) { const e = C(st, a); if (!e || e.ctrl !== p) continue; for (const tr of triggers(def(e))) if (tr.ev === 'beginCombat') pushTrigger(st, e, tr.text, 'beginning of combat'); }
+    for (const a of st.bf.slice()) { const e = C(st, a); if (!e || e.ctrl !== p) continue; for (const tr of triggers(def(e))) if (tr.ev === 'beginCombat') pushTrigger(st, e, tr, 'beginning of combat'); }
     st.combat = { attackers: {}, blocks: {}, blockOrder: {}, declared: false, blocksDone: {}, fsDone: false, regDone: false, blocked: {} };
   }
   if (step === 'damage') { combatDamage(st); }
   if (step === 'endcombat') { for (const a of st.bf) { const c = C(st, a); c.attacking = null; c.blocking = null; } st.combat = null; }
-  if (step === 'main2') { for (const a of st.bf.slice()) { const e = C(st, a); if (!e || e.ctrl !== p) continue; for (const tr of triggers(def(e))) if (tr.ev === 'main2') pushTrigger(st, e, tr.text, 'second main phase'); } }
+  if (step === 'main2') { for (const a of st.bf.slice()) { const e = C(st, a); if (!e || e.ctrl !== p) continue; for (const tr of triggers(def(e))) if (tr.ev === 'main2') pushTrigger(st, e, tr, 'second main phase'); } }
   if (step === 'end') {
-    for (const a of st.bf.slice()) { const e = C(st, a); if (!e) continue; for (const tr of triggers(def(e))) if (tr.ev === 'endStep' && (tr.whose === 'each' || (tr.whose === 'you' && e.ctrl === p) || (tr.whose === 'opp' && e.ctrl !== p))) pushTrigger(st, e, tr.text, 'end step'); }
+    for (const a of st.bf.slice()) { const e = C(st, a); if (!e) continue; for (const tr of triggers(def(e))) if (tr.ev === 'endStep' && (tr.whose === 'each' || (tr.whose === 'you' && e.ctrl === p) || (tr.whose === 'opp' && e.ctrl !== p))) pushTrigger(st, e, tr, 'end step'); }
     { const m = st.players.findIndex(x => x.monarch && !x.lost); if (m === p) { st.trigN = (st.trigN || 0) + 1; st.stack.push({ id: 't' + st.trigN, kind: 'trigger', iid: null, src: 'The Monarch', ctrl: m, text: 'At the beginning of your end step, draw a card.', why: 'monarch', auto: { draw: 1, who: m } }); } }
     for (const a of st.bf.slice()) { const e = C(st, a); if (e && e.sacEot) pushTrigger(st, e, 'Sacrifice this creature at the beginning of the next end step.', 'end step', {}); if (e && e.exileEot) pushTrigger(st, e, 'Exile this creature (unearth/blitz).', 'end step'); }
   }
@@ -319,12 +389,12 @@ function declareAttackers(st, a) {
   const by = {}; ids.forEach(i => { (by[atk[i]] = by[atk[i]] || []).push(shortName(cname(st, i))); });
   log(st, a.p, `${pname(st, a.p)} attacks: ` + Object.entries(by).map(([d, l]) => `${l.join(', ')} → ${pname(st, +d)}`).join('; '));
   // attack triggers
-  for (const i of ids) { const c = C(st, i); fireCard(st, c, 'attack'); for (const b of st.bf) { const e = C(st, b); if (e.attachedTo === i) for (const tr of triggers(def(e))) if (tr.ev === 'equippedAttack') pushTrigger(st, e, tr.text, `${shortName(cname(st, i))} attacked`); } }
+  for (const i of ids) { const c = C(st, i); fireCard(st, c, 'attack', undefined, { defender: +atk[i] }); for (const b of st.bf) { const e = C(st, b); if (e.attachedTo === i) for (const tr of triggers(def(e))) if (tr.ev === 'equippedAttack') pushTrigger(st, e, tr, `${shortName(cname(st, i))} attacked`); } }
   for (const b of st.bf.slice()) { const e = C(st, b); if (e.ctrl !== a.p) continue; for (const tr of triggers(def(e))) {
-    if (tr.ev === 'youAttack') pushTrigger(st, e, tr.text, 'you attacked');
-    if (tr.ev === 'youAttackLegend' && ids.some(i => /Legendary/.test(def(C(st, i)).type || ''))) pushTrigger(st, e, tr.text, 'attacked with a legend');
+    if (tr.ev === 'youAttack') pushTrigger(st, e, tr, 'you attacked', { data: { attackers: ids } });
+    if (tr.ev === 'youAttackLegend' && ids.some(i => /Legendary/.test(def(C(st, i)).type || ''))) pushTrigger(st, e, tr, 'attacked with a legend');
   } }
-  for (const d of new Set(Object.values(atk))) for (const b of st.bf.slice()) { const e = C(st, b); if (e.ctrl === +d) for (const tr of triggers(def(e))) if (tr.ev === 'attackedYou') pushTrigger(st, e, tr.text, `${pname(st, a.p)} attacked`); }
+  for (const d of new Set(Object.values(atk))) for (const b of st.bf.slice()) { const e = C(st, b); if (e.ctrl === +d) for (const tr of triggers(def(e))) if (tr.ev === 'attackedYou') pushTrigger(st, e, tr, `${pname(st, a.p)} attacked`, { data: { attacker: a.p, defender: +d } }); }
   // Graveyard: Interceptor
   for (const gi of st.z[a.p].graveyard) { const g = C(st, gi); if (g.name === "Interceptor, Shadow's Hound" && ids.some(i => /Legendary/.test(def(C(st, i)).type || ''))) st.stack.push({ id: 'g' + st.seq + gi, kind: 'trigger', iid: gi, src: g.name, img: def(g).img, ctrl: a.p, text: 'Whenever you attack with one or more legendary creatures, you may pay {2}{B}. If you do, return this card from your graveyard to the battlefield tapped and attacking.', why: 'from your graveyard' }); }
 }
@@ -340,18 +410,18 @@ function declareBlockers(st, a) {
 }
 export function defenders(st) { return st.combat ? [...new Set(Object.values(st.combat.attackers).map(Number))].filter(d => !st.players[d].lost) : []; }
 
-function dealDamageToCreature(st, src, tgt, n, events) {
+export function dealDamageToCreature(st, src, tgt, n, events) {
   if (n <= 0) return 0;
   if (tgt.counters?.shield) { tgt.counters.shield--; log(st, tgt.ctrl, `${shortName(cname(st, tgt.iid))}'s shield counter prevents the damage`); return 0; }
-  if (tgt.preventToCounters) { tgt.counters['+1/+1'] = (tgt.counters['+1/+1'] || 0) + n; return 0; }
+  if (tgt.preventToCounters === st.turn.n) { log(st, tgt.ctrl, `Damage to ${shortName(cname(st, tgt.iid))} becomes +1/+1 counters`, { auto: true }); putCounters(st, tgt.iid, { '+1/+1': n }, tgt.ctrl); return 0; }
   tgt.damage += n; if (kwOf(st, src).has('deathtouch')) tgt.dt = true;
   return n;
 }
-function lifeLoss(st, p, n, src) {
+export function lifeLoss(st, p, n, src) {
   if (n <= 0) return;
   st.players[p].life -= n; st.lifeLost = st.lifeLost || {}; st.lifeLost[p] = (st.lifeLost[p] || 0) + n;
 }
-function gainLife(st, p, n) { if (n <= 0) return; st.players[p].life += n; st.lifeGained = st.lifeGained || {}; st.lifeGained[p] = (st.lifeGained[p] || 0) + n; for (const a of st.bf) { const e = C(st, a); if (e.ctrl === p) for (const tr of triggers(def(e))) if (tr.ev === 'gainLife') pushTrigger(st, e, tr.text, 'you gained life', { oncePerTurn: /once each turn/.test(tr.text) }); } }
+export function gainLife(st, p, n) { if (n <= 0) return; st.players[p].life += n; st.lifeGained = st.lifeGained || {}; st.lifeGained[p] = (st.lifeGained[p] || 0) + n; for (const a of st.bf) { const e = C(st, a); if (e.ctrl === p) for (const tr of triggers(def(e))) if (tr.ev === 'gainLife') pushTrigger(st, e, tr, 'you gained life', { oncePerTurn: /once each turn/.test(tr.text) }); } }
 
 function combatDamage(st) {
   const cb = st.combat; if (!cb) return;
@@ -396,14 +466,15 @@ function combatDamage(st) {
   // combat damage triggers
   for (const [ctrl, hits] of Object.entries(playerHits)) {
     for (const [S, p, n] of hits) {
-      fireCard(st, S, 'combatDamagePlayer', `hit ${pname(st, p)} for ${n}`);
-      for (const b of st.bf) { const e = C(st, b); if (e.attachedTo === S.iid) for (const tr of triggers(def(e))) if (tr.ev === 'equippedCombatDamage') pushTrigger(st, e, tr.text, `${shortName(cname(st, S.iid))} hit ${pname(st, p)}`); }
+      fireCard(st, S, 'combatDamagePlayer', `hit ${pname(st, p)} for ${n}`, { player: p, n });
+      for (const b of st.bf) { const e = C(st, b); if (e.attachedTo === S.iid) for (const tr of triggers(def(e))) if (tr.ev === 'equippedCombatDamage') pushTrigger(st, e, tr, `${shortName(cname(st, S.iid))} hit ${pname(st, p)}`, { data: { subject: S.iid, player: p, n } }); }
+      if (st.auto) for (const g of S.eot || []) if (g.grant) pushTrigger(st, S, g.text, `${shortName(cname(st, S.iid))} hit ${pname(st, p)}`, { ev: 'granted', sc: g.grant, data: { player: p, n } });
     }
     const once = new Set();
     for (const b of st.bf.slice()) { const e = C(st, b); if (e.ctrl !== +ctrl) continue; for (const tr of triggers(def(e))) if (tr.ev === 'yourCombatDamage') {
-      if (/Vehicle/.test(tr.text)) { hits.filter(h => /Vehicle/.test(def(h[0]).type || '')).forEach(h => pushTrigger(st, e, tr.text, `${shortName(cname(st, h[0].iid))} hit`)); continue; }
-      if (/one or more/.test(tr.text)) { const k = e.iid + tr.text; if (!once.has(k)) { once.add(k); pushTrigger(st, e, tr.text, 'your creatures dealt combat damage'); } }
-      else hits.forEach(h => pushTrigger(st, e, tr.text, `${shortName(cname(st, h[0].iid))} hit ${pname(st, h[1])}`));
+      if (/Vehicle/.test(tr.text)) { hits.filter(h => /Vehicle/.test(def(h[0]).type || '')).forEach(h => pushTrigger(st, e, tr, `${shortName(cname(st, h[0].iid))} hit`)); continue; }
+      if (/one or more/.test(tr.text)) { const k = e.iid + tr.text; if (!once.has(k)) { once.add(k); pushTrigger(st, e, tr, 'your creatures dealt combat damage', { data: { hits: hits.map(h => ({ subject: h[0].iid, player: h[1], n: h[2], counters: Object.values(h[0].counters || {}).some(v => v > 0) })) } }); } }
+      else hits.forEach(h => pushTrigger(st, e, tr, `${shortName(cname(st, h[0].iid))} hit ${pname(st, h[1])}`, { data: { subject: h[0].iid, player: h[1], n: h[2] } }));
     } }
   }
 }
@@ -412,6 +483,7 @@ function combatDamage(st) {
 function sba(st) {
   for (let loop = 0; loop < 30; loop++) {
     let changed = false;
+    if (st.pendingReturns?.length) { flushReturns(st); changed = true; }
     st.players.forEach((p, i) => {
       if (p.lost) return;
       let why = null;
@@ -454,34 +526,48 @@ function endGame(st, winner, how) {
 }
 
 // ---------------- stack resolution ----------------
-function resolveTop(st) {
-  const it = st.stack.pop(); if (!it) return;
+function resolveTop(st, answers) {
+  const top = st.stack[st.stack.length - 1]; if (!top) return;
+  if (st.auto && top.sc) return A.resolveScripted(st, answers || []);
+  const it = st.stack.pop();
   st.passes = {};
-  st.resolved = (st.resolved || []).slice(-6);
-  st.resolved.push({ seq: st.seq, id: it.id, kind: it.kind, ctrl: it.ctrl, src: it.src, label: it.label, text: it.text, x: it.x, targets: it.targets, iid: it.iid, why: it.why });
+  noteResolved(st, it);
   if (it.kind === 'spell') {
     const c = C(st, it.iid); if (!c) return;
-    const d = def(c); const face = it.face != null && d.faces ? d.faces[it.face] : null;
-    const tl = face ? face.type_line : d.type;
-    const permanent = ['Creature', 'Artifact', 'Enchantment', 'Land', 'Planeswalker', 'Battle'].some(t => (tl || '').includes(t));
-    log(st, it.ctrl, `${shortName(it.label || d.name)} resolves`);
-    if (permanent && !face) {
-      c.zone = 'stack';
-      move(st, c.iid, 'battlefield', { ctrl: it.ctrl, x: it.x, extraCounters: it.extraCounters });
-      if (it.blitz) { c.sacEot = true; c.eot.push({ kw: ['haste'] }); }
-      if (/Aura/.test(d.type || '') && it.target) c.attachedTo = it.target;
-    } else {
-      c.zone = 'stack';
-      if (it.adventure) { move(st, c.iid, 'exile'); c.onAdventure = true; }
-      else if (it.flashback || it.rebound === false) move(st, c.iid, 'exile', { noCmdRedirect: true });
-      else if (it.rebound) { move(st, c.iid, 'exile'); c.rebound = true; }
-      else move(st, c.iid, 'graveyard');
-    }
+    log(st, it.ctrl, `${shortName(it.label || def(c).name)} resolves`);
+    if (spellIsPermanent(st, it)) spellToBattlefield(st, it);
+    else spellAway(st, it);
   } else {
     log(st, it.ctrl, `${it.src ? shortName(it.src) + ': ' : ''}${it.kind === 'trigger' ? 'trigger' : 'ability'} resolves`);
     if (it.auto?.draw) draw(st, it.auto.who, it.auto.draw);
     if (it.equip && it.target && C(st, it.iid)?.zone === 'battlefield' && C(st, it.target)?.zone === 'battlefield') { C(st, it.iid).attachedTo = it.target; log(st, it.ctrl, `${shortName(cname(st, it.iid))} attached to ${shortName(cname(st, it.target))}`); }
   }
+}
+export function noteResolved(st, it, auto) {
+  st.resolved = (st.resolved || []).slice(-6);
+  st.resolved.push({ seq: st.seq, id: it.id, kind: it.kind, ctrl: it.ctrl, src: it.src, label: it.label, text: it.text, x: it.x, targets: it.targets, iid: it.iid, why: it.why, auto: !!auto });
+}
+export function spellIsPermanent(st, it) {
+  const c = C(st, it.iid); if (!c) return false;
+  const d = def(c); const face = it.face != null && d.faces ? d.faces[it.face] : null;
+  if (face) return false;
+  return ['Creature', 'Artifact', 'Enchantment', 'Land', 'Planeswalker', 'Battle'].some(t => (d.type || '').includes(t));
+}
+export function spellToBattlefield(st, it, extra = {}) {
+  const c = C(st, it.iid); if (!c) return; const d = def(c);
+  c.zone = 'stack';
+  const ec = { ...(it.extraCounters || {}) }; for (const k in extra.counters || {}) ec[k] = (ec[k] || 0) + extra.counters[k];
+  move(st, c.iid, 'battlefield', { ctrl: it.ctrl, x: it.x, extraCounters: ec, copyOf: extra.copyOf });
+  if (it.blitz) { c.sacEot = true; c.eot.push({ kw: ['haste'] }); }
+  if (/Aura/.test(d.type || '') && it.target) c.attachedTo = it.target;
+}
+export function spellAway(st, it) {
+  const c = C(st, it.iid); if (!c) return;
+  c.zone = 'stack';
+  if (it.adventure) { move(st, c.iid, 'exile'); c.onAdventure = true; }
+  else if (it.flashback || it.rebound === false) move(st, c.iid, 'exile', { noCmdRedirect: true });
+  else if (it.rebound) { move(st, c.iid, 'exile'); c.rebound = true; }
+  else move(st, c.iid, 'graveyard');
 }
 
 // ---------------- casting & mana ----------------
@@ -498,14 +584,14 @@ function payMana(st, p, pay) {
   for (const k in pay.pool || {}) pool[k] = Math.max(0, (pool[k] || 0) - pay.pool[k]);
   if (pay.life) lifeLoss(st, p, pay.life);
 }
-function mill(st, p, n, quiet) {
+export function mill(st, p, n, quiet) {
   const lib = st.z[p].library; const names = [];
   for (let i = 0; i < n && lib.length; i++) { const iid = lib[lib.length - 1]; names.push(cname(st, iid)); move(st, iid, 'graveyard'); }
   if (!quiet) log(st, p, `${pname(st, p)} mills ${names.length}: ${names.join(', ') || 'nothing'}`);
   return names;
 }
 
-function castSpell(st, a) {
+export function castSpell(st, a) {
   const c = C(st, a.iid); if (!c) return;
   const d = def(c); const from = c.zone;
   if (from === 'command') { st.players[a.p].tax[a.iid] = (st.players[a.p].tax[a.iid] || 0) + 1; }
@@ -513,7 +599,13 @@ function castSpell(st, a) {
   removeFrom(st, c); c.zone = 'stack'; c.ctrl = a.p; c.revealed = false; c.faceDown = false;
   const face = a.face != null && d.faces ? d.faces[a.face] : null;
   const label = face ? face.name : d.name;
-  st.stack.push({ id: 'sp' + st.seq, kind: 'spell', iid: a.iid, src: d.name, label, img: d.img, ctrl: a.p, from, x: a.x, face: a.face, adventure: a.face === 1 && d.layout === 'adventure', flashback: a.alt === 'flashback', blitz: a.alt === 'blitz', rebound: /Rebound/.test(d.text || '') && from === 'hand' ? true : undefined, target: a.target, targets: a.targets, extraCounters: a.extraCounters, text: face ? face.oracle_text : d.text });
+  const spItem = { id: 'sp' + st.seq + (a.sfx || ''), kind: 'spell', iid: a.iid, src: d.name, label, img: d.img, ctrl: a.p, from, x: a.x, face: a.face, adventure: a.face === 1 && d.layout === 'adventure', flashback: a.alt === 'flashback', blitz: a.alt === 'blitz', rebound: /Rebound/.test(d.text || '') && from === 'hand' ? true : undefined, target: a.target, targets: a.targets, extraCounters: a.extraCounters, text: face ? face.oracle_text : d.text, kicked: a.kicked || undefined, free: a.free || undefined };
+  if (st.auto) {
+    const tlx = face ? face.type_line : d.type;
+    if (/Creature/.test(tlx || '') && st.nextCreatureBonus?.[a.p] === st.turn.n) { spItem.extraCounters = { ...(spItem.extraCounters || {}), '+1/+1': ((spItem.extraCounters || {})['+1/+1'] || 0) + 2 * (st.nextCreatureBonusN?.[a.p] || 1) }; delete st.nextCreatureBonus[a.p]; }
+    A.prepareSpell(st, spItem, c);
+  }
+  st.stack.push(spItem);
   st.passes = { [a.p]: true };
   const how = a.alt ? ` (${a.alt})` : from !== 'hand' ? ` from ${from === 'command' ? 'the command zone' : 'their ' + from}` : '';
   log(st, a.p, `${pname(st, a.p)} casts ${label}${a.x != null ? ` (X=${a.x})` : ''}${how}`, { card: d.name });
@@ -537,10 +629,10 @@ function castSpell(st, a) {
     if (mine && tr.ev === 'castSecond' && sp.all === 2) hit = true;
     if (!mine && tr.ev === 'oppCast') hit = true;
     if (tr.ev === 'anyCast') hit = true;
-    if (hit) pushTrigger(st, e, tr.text, `${pname(st, a.p)} cast ${shortName(label)}`, { oncePerTurn: /Do this only once each turn|only once each turn/.test(tr.text) });
+    if (hit) pushTrigger(st, e, tr, `${pname(st, a.p)} cast ${shortName(label)}`, { oncePerTurn: /Do this only once each turn|only once each turn/.test(tr.text), data: { caster: a.p, spell: spItem.id, card: a.iid } });
   } }
   // triggers go above the spell on the stack: move spell to below new triggers
-  const idx = st.stack.findIndex(s => s.id === 'sp' + st.seq);
+  const idx = st.stack.findIndex(s => s.id === spItem.id);
   if (idx >= 0 && idx < st.stack.length - 1) { const [sItem] = st.stack.splice(idx, 1); st.stack.splice(idx, 0, sItem); }
   st.passes = { [a.p]: true };
 }
@@ -579,12 +671,14 @@ export function apply(st, a) {
       }
       case 'hold': { st.holds = st.holds || {}; if (a.v) st.holds[p] = true; else delete st.holds[p]; log(st, p, a.v ? `${pname(st, p)}: hold on!` : `${pname(st, p)} is ready`, { quiet: !a.v }); break; }
       case 'pass': {
-        if (!st.stack.length) break;
+        if (!st.stack.length || st.decision || A.pendingAnnounce(st)) break;
         st.passes[p] = true;
         if (alive(st).every(i => st.passes[i])) { resolveTop(st); }
         break;
       }
-      case 'forceResolve': if (st.stack.length) { log(st, p, `${pname(st, p)} resolves the top of the stack`); resolveTop(st); } break;
+      case 'announce': A.announce(st, a); break;
+      case 'choose': A.choose(st, a); break;
+      case 'forceResolve': if (st.stack.length && !st.decision && !A.pendingAnnounce(st)) { log(st, p, `${pname(st, p)} resolves the top of the stack`); resolveTop(st); } break;
       case 'removeStack': { const i = st.stack.findIndex(s => s.id === a.id); if (i >= 0) { const [it] = st.stack.splice(i, 1); st.passes = {}; if (it.kind === 'spell') { const c = C(st, it.iid); c.zone = 'stack'; move(st, it.iid, a.to || 'graveyard'); log(st, p, `${shortName(it.label || it.src)} is countered`); } else log(st, p, `${pname(st, p)} removes ${it.src ? shortName(it.src) + "'s " : ''}${it.kind} from the stack`); } break; }
       case 'cast': castSpell(st, a); break;
       case 'playLand': {
@@ -596,11 +690,14 @@ export function apply(st, a) {
       }
       case 'activate': {
         const c = C(st, a.iid); if (!c) break; payMana(st, p, a.pay);
+        const d0 = def(c); const lki = { counters: { ...(c.counters || {}) }, pt: isCreature(st, c) ? pt(st, c) : null, zc: c.zc };
         if (a.tap) c.tapped = true;
-        if (a.sacrifice) move(st, a.iid, 'graveyard');
         if (a.removeCounter) { c.counters[a.removeCounter] = Math.max(0, (c.counters[a.removeCounter] || 0) - 1); }
+        if (a.sacrifice) { move(st, a.iid, 'graveyard'); if (d0.name === 'Clue') for (const b of st.bf) { const e = C(st, b); if (e.ctrl === p) for (const tr of triggers(def(e))) if (tr.ev === 'sacClue') pushTrigger(st, e, tr, 'you sacrificed a Clue'); } }
         if (a.crewWith) { a.crewWith.forEach(i => { const x = C(st, i); if (x) x.tapped = true; }); c.animated = 'eot'; log(st, p, `${pname(st, p)} crews ${shortName(def(c).name)}`); break; }
-        st.stack.push({ id: 'ab' + st.seq, kind: 'ability', iid: a.iid, src: def(c).name, img: def(c).img, ctrl: p, text: a.text, equip: a.equip, target: a.target });
+        const abItem = { id: 'ab' + st.seq, kind: 'ability', iid: a.iid, src: d0.name, img: d0.img, ctrl: p, text: a.text, equip: a.equip, target: a.target, lki };
+        if (st.auto && !a.equip) A.prepareActivated(st, abItem, c, a);
+        st.stack.push(abItem);
         st.passes = { [p]: true };
         log(st, p, `${pname(st, p)} activates ${shortName(def(c).name)}: ${a.text}`);
         break;
@@ -609,6 +706,7 @@ export function apply(st, a) {
         const c = C(st, a.iid); if (!c) break;
         if (a.tap !== false) c.tapped = true; if (a.sacrifice) move(st, a.iid, 'graveyard'); if (a.pain) lifeLoss(st, p, 1);
         const pool = st.players[p].pool; pool[a.color] = (pool[a.color] || 0) + (a.amount || 1);
+        if (st.auto && def(c).name === 'Yuna, Grand Summoner') { st.nextCreatureBonus = st.nextCreatureBonus || {}; st.nextCreatureBonusN = st.nextCreatureBonusN || {}; st.nextCreatureBonusN[p] = st.nextCreatureBonus[p] === st.turn.n ? (st.nextCreatureBonusN[p] || 1) + 1 : 1; st.nextCreatureBonus[p] = st.turn.n; log(st, p, 'Grand Summon: your next creature spell this turn enters with two additional +1/+1 counters', { auto: true }); }
         log(st, p, `${pname(st, p)} taps ${shortName(cname(st, a.iid))} for ${'{' + a.color + '}'.repeat(1)}${a.amount > 1 ? ' ×' + a.amount : ''}`, { quiet: true });
         break;
       }
@@ -622,8 +720,8 @@ export function apply(st, a) {
           const pub = !['library', 'hand'].includes(c.zone) || !['library', 'hand'].includes(a.to) || a.reveal;
           if (a.faceDown) hidden++; else if (pub || a.to === 'battlefield' || a.to === 'graveyard' || a.to === 'exile') names.push(cname(st, iid)); else hidden++;
           if (c.zone === 'graveyard' && a.to !== 'graveyard') st.leftGy[c.owner] = true;
-          if (c.zone === 'graveyard' && a.to !== 'graveyard') for (const b of st.bf) { const e = C(st, b); if (e.ctrl === c.owner) for (const tr of triggers(def(e))) if (tr.ev === 'leaveGraveyard' && (!/creature card/.test(tr.text) || isType(def(c), 'Creature'))) pushTrigger(st, e, tr.text, `${shortName(def(c).name)} left the graveyard`); }
-          if (c.zone === 'battlefield' && a.to === 'graveyard' && a.verb === 'sacrifices' && def(c).name === 'Clue') for (const b of st.bf) { const e = C(st, b); if (e.ctrl === p) for (const tr of triggers(def(e))) if (tr.ev === 'sacClue') pushTrigger(st, e, tr.text, 'you sacrificed a Clue'); }
+          if (c.zone === 'graveyard' && a.to !== 'graveyard') for (const b of st.bf) { const e = C(st, b); if (e.ctrl === c.owner) for (const tr of triggers(def(e))) if (tr.ev === 'leaveGraveyard' && (!/creature card/.test(tr.text) || isType(def(c), 'Creature'))) pushTrigger(st, e, tr, `${shortName(def(c).name)} left the graveyard`); }
+          if (c.zone === 'battlefield' && a.to === 'graveyard' && a.verb === 'sacrifices' && def(c).name === 'Clue') for (const b of st.bf) { const e = C(st, b); if (e.ctrl === p) for (const tr of triggers(def(e))) if (tr.ev === 'sacClue') pushTrigger(st, e, tr, 'you sacrificed a Clue'); }
           move(st, iid, a.to, { ctrl: a.ctrl ?? (a.to === 'battlefield' ? p : undefined), pos: a.pos, tapped: a.tapped, faceDown: a.faceDown, x: a.x });
           const mc = C(st, iid);
           if (mc && a.to === 'exile' && a.faceDown) mc.exiledFaceDown = true;
@@ -640,19 +738,13 @@ export function apply(st, a) {
       case 'tap': for (const i of a.iids) { const c = C(st, i); if (c) c.tapped = a.v; } log(st, p, `${pname(st, p)} ${a.v ? 'taps' : 'untaps'} ${a.iids.map(i => shortName(cname(st, i))).join(', ')}`, { quiet: true }); break;
       case 'counter': {
         const c = C(st, a.iid); if (!c) break;
-        let n = a.delta;
-        if (n > 0 && a.kind === '+1/+1' && isCreature(st, c)) { n += hasHardenedScales(st, c.ctrl); st.counterPut = st.counterPut || {}; st.counterPut[p] = true;
-          for (const b of st.bf) { const e = C(st, b); if (e.ctrl === p) for (const tr of triggers(def(e))) if (tr.ev === 'counters' && (e.iid === c.iid || /Whenever you put/.test(tr.text))) { if (/creature you don't control/.test(tr.text) && c.ctrl === p) continue; pushTrigger(st, e, tr.text, `counter on ${shortName(cname(st, c.iid))}`); } } }
-        c.counters[a.kind] = Math.max(0, (c.counters[a.kind] || 0) + n);
-        log(st, p, `${shortName(cname(st, a.iid))}: ${n > 0 ? '+' : ''}${n} ${a.kind} (now ${c.counters[a.kind]})`);
+        if (a.delta > 0 && c.zone === 'battlefield') { const added = putCounters(st, a.iid, { [a.kind]: a.delta }, p, true); log(st, p, `${shortName(cname(st, a.iid))}: +${added[a.kind] || 0} ${a.kind} (now ${c.counters[a.kind] || 0})`); break; }
+        c.counters[a.kind] = Math.max(0, (c.counters[a.kind] || 0) + a.delta);
+        log(st, p, `${shortName(cname(st, a.iid))}: ${a.delta > 0 ? '+' : ''}${a.delta} ${a.kind} (now ${c.counters[a.kind]})`);
         break;
       }
-      case 'moveCounter': { const f = C(st, a.from), t = C(st, a.to); if (!f || !t || !(f.counters[a.kind] > 0)) break; f.counters[a.kind]--; t.counters[a.kind] = (t.counters[a.kind] || 0) + 1; log(st, p, `Moves a ${a.kind} counter from ${shortName(cname(st, a.from))} to ${shortName(cname(st, a.to))}`); break; }
-      case 'proliferate': {
-        for (const i of a.iids || []) { const c = C(st, i); if (!c) continue; for (const k of Object.keys(c.counters)) if (c.counters[k] > 0) c.counters[k] += (k === '+1/+1' && isCreature(st, c) ? 1 + hasHardenedScales(st, c.ctrl) : 1); }
-        for (const pi of a.players || []) { if (st.players[pi].poison > 0) st.players[pi].poison++; }
-        log(st, p, `${pname(st, p)} proliferates: ${(a.iids || []).map(i => shortName(cname(st, i))).join(', ') || 'nothing'}`); break;
-      }
+      case 'moveCounter': { const f = C(st, a.from), t = C(st, a.to); if (!f || !t || !(f.counters[a.kind] > 0)) break; f.counters[a.kind]--; log(st, p, `Moves a ${a.kind} counter from ${shortName(cname(st, a.from))} to ${shortName(cname(st, a.to))}`); putCounters(st, a.to, { [a.kind]: 1 }, p, true); break; }
+      case 'proliferate': { proliferate(st, p, a.iids || [], a.players || []); break; }
       case 'life': {
         const t = a.target; if (a.delta < 0) lifeLoss(st, t, -a.delta); else gainLife(st, t, a.delta);
         if (a.cmdSrc && a.delta < 0) st.players[t].cmdDmg[a.cmdSrc] = (st.players[t].cmdDmg[a.cmdSrc] || 0) - a.delta;
@@ -735,6 +827,25 @@ export function apply(st, a) {
   } catch (e) { log(st, p, `⚠ engine error on ${a.t}: ${e.message}`); console.error(e); }
   if (st.phase === 'play' || st.phase === 'over') sba(st);
   return st;
+}
+// Create n tokens by token name (e.g. 'Clue', 'Treasure', 'Spirit') for player p. Returns the new iids.
+export function tokenIdByName(name, hint) {
+  const all = Object.entries(DB.tokens).filter(([, v]) => v.name === name);
+  if (hint) { const h = all.find(([, v]) => hint(v)); if (h) return h[0]; }
+  return all.length ? all[0][0] : null;
+}
+export function createToken(st, p, tokenId, n = 1, opts = {}) {
+  const made = [];
+  for (let k = 0; k < n; k++) {
+    const props = { name: DB.tokens[tokenId]?.name || 'Token', owner: p, ctrl: p, zone: 'none', token: tokenId };
+    if (opts.copyOf) { props.copyOf = opts.copyOf; props.token = 'copy'; props.name = opts.copyOf; }
+    const iid = newCard(st, props);
+    move(st, iid, 'battlefield', { ctrl: p, tapped: opts.tapped, extraCounters: opts.counters });
+    if (opts.attacking != null && st.combat) { st.combat.attackers[iid] = opts.attacking; st.cards[iid].attacking = opts.attacking; }
+    made.push(iid);
+  }
+  if (made.length) log(st, p, `${pname(st, p)} creates ${n > 1 ? n + '× ' : ''}${cname(st, made[0])}${opts.tapped ? ' (tapped)' : ''}`, { auto: true });
+  return made;
 }
 const CUSTOM_REG = (k, v) => { if (!DB.tokens[k]) DB.tokens[k] = { name: v.name, type: 'Token Creature — ' + v.name, power: String(v.power), toughness: String(v.toughness), text: v.text || '', kw: v.kw || [], colors: v.colors || [] }; };
 
