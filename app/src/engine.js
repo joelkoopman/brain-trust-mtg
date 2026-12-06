@@ -1,0 +1,820 @@
+// Deterministic, event-sourced game engine. State = reduce(actions). Never uses Math.random or Date.
+import { DB, def, isType, isPermanentCard, parseCost, manaAbilities, keywords, grantsFromAttachment, entersTapped, entersWithCounters, triggers, sagaChapters, shortName, COLORS } from './cards.js';
+
+export const STEPS = ['untap', 'upkeep', 'draw', 'main1', 'combat', 'attackers', 'blockers', 'damage', 'endcombat', 'main2', 'end', 'cleanup'];
+export const STEP_LABEL = { untap: 'Untap', upkeep: 'Upkeep', draw: 'Draw', main1: 'Main 1', combat: 'Begin combat', attackers: 'Attack', blockers: 'Block', damage: 'Damage', endcombat: 'End combat', main2: 'Main 2', end: 'End step', cleanup: 'Cleanup' };
+
+function rng(seed) { let a = seed >>> 0; return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+function shuffleArr(arr, seed) { const r = rng(seed); for (let i = arr.length - 1; i > 0; i--) { const j = Math.floor(r() * (i + 1)); [arr[i], arr[j]] = [arr[j], arr[i]]; } return arr; }
+
+// ---------------- state helpers ----------------
+export function newState() {
+  return { seq: 0, players: [], cards: {}, z: {}, bf: [], stack: [], turn: { n: 0, active: 0, step: 'setup' }, passes: {}, combat: null, log: [], nextId: 1, over: false, winner: null, phase: 'setup', reveal: null, spells: {}, events: [] };
+}
+const C = (st, iid) => st.cards[iid];
+export const alive = st => st.players.map((p, i) => i).filter(i => !st.players[i].lost);
+export function pname(st, i) { return st.players[i]?.name || 'Player ' + (i + 1); }
+function cname(st, iid) { const c = C(st, iid); if (!c) return 'a card'; const d = def(c); return c.token && !c.copyOf ? d.name + ' token' : c.copyOf && c.token ? d.name + ' (copy)' : d.name; }
+function log(st, p, msg, extra) { st.log.push({ s: st.seq, p, msg, ...extra }); }
+function zoneArr(st, c, zone) { if (zone === 'battlefield') return st.bf; if (zone === 'stack') return null; return st.z[c.owner]?.[zone]; }
+export function zoneOf(st, p, zone) { return st.z[p][zone]; }
+
+export function isCreature(st, c) {
+  const d = def(c); if (!d) return false;
+  if (c.zone === 'battlefield' && c.animated) return true;
+  if (/Vehicle/.test(d.type || '') && !c.animated) return false;
+  if (d.name === 'The Warring Triad') return (st.z[c.ctrl]?.graveyard.length || 0) >= 8;
+  return isType(d, 'Creature');
+}
+export function isLand(c) { return isType(def(c), 'Land'); }
+
+export function kwOf(st, c) {
+  const d = def(c); const k = new Set(keywords(d));
+  if (c.zone !== 'battlefield') return k;
+  for (const a of st.bf) { const e = C(st, a); if (e && e.attachedTo === c.iid) { const g = grantsFromAttachment(def(e)); g.kw.forEach(x => k.add(x)); if (g.loseFlying) k.delete('flying'); } }
+  for (const m of c.eot || []) (m.kw || []).forEach(x => k.add(x));
+  for (const m of c.mods || []) (m.kw || []).forEach(x => k.add(x));
+  if (c.counters?.flying) k.add('flying');
+  if (c.counters?.shield) k.add('shield');
+  // simple statics from other permanents
+  for (const a of st.bf) {
+    const e = C(st, a); if (!e || e.ctrl !== c.ctrl || e.iid === c.iid) continue;
+    const ed = def(e);
+    if (ed.name === 'Red XIII, Proud Warrior' && isModified(st, c)) { k.add('vigilance'); k.add('trample'); }
+    if (ed.name === 'Sphere Grid' && c.counters?.['+1/+1']) { k.add('reach'); k.add('trample'); }
+    if (ed.name === 'Duskshell Crawler' && c.counters?.['+1/+1']) k.add('trample');
+    if (ed.name === 'Bastion Protector' && c.isCmd) k.add('indestructible');
+    if (ed.name === 'Swiftfoot Boots') { /* via attachment */ }
+    if (ed.name === 'Darksteel Plate' && e.attachedTo === c.iid) k.add('indestructible');
+    if (ed.name === 'Interceptor, Shadow\'s Hound' && /Assassin/.test(def(c).type || '')) k.add('menace');
+    if (ed.name === 'Anger' ) {}
+  }
+  if (c.ctrl != null) {
+    const gy = st.z[c.ctrl]?.graveyard || [];
+    if (gy.some(i => C(st, i)?.name === 'Anger') && st.bf.some(i => { const e = C(st, i); return e.ctrl === c.ctrl && /Mountain/.test(def(e).type || ''); })) k.add('haste');
+  }
+  if (d.name === 'Kefka, Dancing Mad' && st.turn.active === c.ctrl) k.add('indestructible');
+  if (d.name === 'Cid, Freeflier Pilot' && st.turn.active === c.ctrl) k.add('flying');
+  if (d.name === 'Lyse Hext' && (st.spells[c.ctrl]?.noncreature || 0) >= 2) k.add('double strike');
+  return k;
+}
+function isModified(st, c) { return Object.values(c.counters || {}).some(v => v > 0) || st.bf.some(a => C(st, a)?.attachedTo === c.iid && C(st, a).ctrl === c.ctrl); }
+
+export function pt(st, c) {
+  const d = def(c);
+  let p = parseInt(d.power), t = parseInt(d.toughness);
+  if (isNaN(p)) p = starPower(st, c, d); if (isNaN(t)) t = starTough(st, c, d);
+  if (c.base) { p = c.base[0]; t = c.base[1]; }
+  let bp = 0, bt = 0;
+  for (const a of st.bf) { const e = C(st, a); if (e && e.attachedTo === c.iid) { const g = grantsFromAttachment(def(e)); if (g.base) { p = g.base[0]; t = g.base[1]; } bp += g.p; bt += g.t; if (def(e).name === "Reaper's Scythe") { bp += e.counters?.soul || 0; bt += e.counters?.soul || 0; } if (def(e).name === "Conqueror's Flail") { const n = colorsAmong(st, c.ctrl); bp += n; bt += n; } } }
+  for (const m of c.eotBase || []) { p = m[0]; t = m[1]; }
+  p += bp; t += bt;
+  const cn = c.counters || {};
+  p += (cn['+1/+1'] || 0) - (cn['-1/-1'] || 0); t += (cn['+1/+1'] || 0) - (cn['-1/-1'] || 0);
+  for (const m of [...(c.eot || []), ...(c.mods || [])]) { p += m.p || 0; t += m.t || 0; }
+  // anthems from permanents on the battlefield
+  for (const a of st.bf) {
+    const e = C(st, a); if (!e || e.ctrl !== c.ctrl) continue; const n = def(e).name;
+    if (n === 'Bastion Protector' && c.isCmd) { p += 2; t += 2; }
+    if (n === 'Hildibrand Manderville // Gentleman\'s Rise' && c.token && e.iid !== c.iid) { p += 1; t += 1; }
+    if (n === "Dancer's Chakrams" && c.isCmd && e.attachedTo && e.attachedTo !== c.iid) { p += 2; t += 2; }
+  }
+  return [p, t];
+}
+function colorsAmong(st, pl) { const s = new Set(); for (const a of st.bf) { const e = C(st, a); if (e.ctrl === pl) (def(e).colors || []).forEach(x => s.add(x)); } return s.size; }
+function starPower(st, c, d) {
+  if (d.name === 'Avalanche of Sector 7') return st.bf.filter(a => { const e = C(st, a); return e.ctrl !== c.ctrl && isType(def(e), 'Artifact'); }).length;
+  if (d.name === 'Bronze Guardian') return st.bf.filter(a => { const e = C(st, a); return e.ctrl === c.ctrl && isType(def(e), 'Artifact'); }).length;
+  return 0;
+}
+function starTough(st, c, d) { return 0; }
+
+export function mvOf(c) { const d = def(c); return c.token && !c.copyOf ? 0 : (d.cmc || 0); }
+
+// ---------------- card movement ----------------
+function newCard(st, props) { const iid = 'c' + (st.nextId++); st.cards[iid] = { iid, tapped: false, counters: {}, attachedTo: null, damage: 0, dt: false, sick: true, eot: [], mods: [], ...props }; return iid; }
+
+function removeFrom(st, c) {
+  if (c.zone === 'stack') { st.stack = st.stack.filter(s => s.iid !== c.iid || s.kind !== 'spell'); return; }
+  const arr = zoneArr(st, c, c.zone); if (arr) { const i = arr.indexOf(c.iid); if (i >= 0) arr.splice(i, 1); }
+}
+
+// Move a card. opts: {ctrl, pos:'top'|'bottom'|index, tapped, quiet, by, noCmdRedirect, faceDown}
+export function move(st, iid, to, opts = {}) {
+  const c = C(st, iid); if (!c) return;
+  const from = c.zone;
+  if (c.isCmd && !opts.noCmdRedirect && ['graveyard', 'exile'].includes(to) && from !== 'command') {
+    log(st, c.owner, `${cname(st, iid)} goes to the command zone instead`, { auto: true });
+    to = 'command';
+  }
+  if (from === 'battlefield' && to !== 'battlefield') leaveBattlefield(st, c, to);
+  removeFrom(st, c);
+  if (c.token && from === 'battlefield' && to !== 'battlefield') { delete st.cards[iid]; return; }
+  if (c.token && to !== 'battlefield' && to !== 'stack') { delete st.cards[iid]; return; }
+  c.zone = to; c.revealed = false;
+  if (to === 'battlefield') {
+    c.ctrl = opts.ctrl ?? c.ctrl ?? c.owner; c.tapped = !!opts.tapped; c.sick = true; c.damage = 0; c.dt = false; c.eot = []; c.mods = c.mods || [];
+    c.faceDown = !!opts.faceDown;
+    st.bf.push(iid);
+    enterBattlefield(st, c, opts);
+  } else {
+    c.ctrl = c.owner; c.faceDown = false; c.attacking = null; c.blocking = null;
+    if (to === 'stack') return;
+    const arr = st.z[c.owner][to];
+    if (to === 'library' && opts.pos === 'bottom') arr.unshift(iid);
+    else if (to === 'library' && typeof opts.pos === 'number') arr.splice(Math.max(0, arr.length - opts.pos), 0, iid);
+    else arr.push(iid); // end of array = top of library / top of graveyard
+  }
+}
+
+function leaveBattlefield(st, c, to) {
+  const d = def(c);
+  // dies triggers
+  if (to === 'graveyard' && isCreature(st, c)) {
+    fireCard(st, c, 'dies');
+    for (const a of st.bf) { const e = C(st, a); if (!e || e.iid === c.iid) continue; for (const tr of triggers(def(e))) {
+      if (tr.ev === 'yourCreatureDies' && e.ctrl === c.ctrl && (!tr.other || e.iid !== c.iid)) {
+        if (def(e).name === 'Luminous Broodmoth' && kwOf(st, c).has('flying')) continue;
+        pushTrigger(st, e, tr.text, `${shortName(cname(st, c.iid))} died`);
+      }
+      if (tr.ev === 'anyCreatureDies') pushTrigger(st, e, tr.text, `${shortName(cname(st, c.iid))} died`, { oncePerTurn: /only once each turn/.test(tr.text) });
+    } }
+  }
+  if (Object.values(c.counters || {}).some(v => v > 0)) for (const a of st.bf) { const e = C(st, a); if (e && e.iid !== c.iid && e.ctrl === c.ctrl) for (const tr of triggers(def(e))) if (tr.ev === 'yourPermLeaves' && /had counters|Resourceful/.test(tr.text + def(e).name)) pushTrigger(st, e, tr.text, `${shortName(cname(st, c.iid))} left with counters: ${fmtCounters(c.counters)}`); }
+  if (to === 'graveyard' && !c.token) for (const a of st.bf) { const e = C(st, a); if (e && e.iid !== c.iid && e.ctrl === c.owner) for (const tr of triggers(def(e))) if (tr.ev === 'yourPermLeaves' && /put into a graveyard/.test(tr.text)) pushTrigger(st, e, tr.text, `${shortName(cname(st, c.iid))} went to the graveyard`); }
+  // detach things attached to it
+  for (const a of st.bf) { const e = C(st, a); if (e && e.attachedTo === c.iid) e.attachedTo = null; }
+  c.attachedTo = null; c.tapped = false; c.counters = {}; c.damage = 0; c.dt = false; c.eot = []; c.mods = []; c.base = null; c.animated = false; c.attacking = null; c.blocking = null; c.eotBase = null;
+  if (st.combat) { delete st.combat.attackers[c.iid]; delete st.combat.blocks[c.iid]; for (const k in st.combat.blocks) if (st.combat.blocks[k] === c.iid) delete st.combat.blocks[k]; }
+}
+
+function enterBattlefield(st, c, opts) {
+  const d = def(c);
+  const ctx = {
+    controlsType: t => st.bf.some(a => { const e = C(st, a); return e.ctrl === c.ctrl && e.iid !== c.iid && (def(e).type || '').includes(t); }),
+    basicCount: () => st.bf.filter(a => { const e = C(st, a); return e.ctrl === c.ctrl && /Basic/.test(def(e).type || ''); }).length,
+    landCount: () => st.bf.filter(a => { const e = C(st, a); return e.ctrl === c.ctrl && e.iid !== c.iid && isLand(e); }).length,
+    anyLife13: () => st.players.some(p => !p.lost && p.life <= 13),
+    opponents: () => alive(st).length - 1,
+    handHasType: (a, b) => st.z[c.ctrl].hand.some(i => { const t = def(C(st, i)).type || ''; return t.includes(a) || t.includes(b); }),
+  };
+  if (!opts.tapped && opts.entersTapped !== false && entersTapped(d, ctx)) c.tapped = true;
+  if (st.bf.some(a => { const e = C(st, a); return e.ctrl !== c.ctrl && def(e).name === 'Authority of the Consuls'; }) && isCreature(st, c)) c.tapped = true;
+  const ec = entersWithCounters(d, opts.x || 0);
+  for (const k in ec) c.counters[k] = (c.counters[k] || 0) + ec[k];
+  if (opts.extraCounters) for (const k in opts.extraCounters) c.counters[k] = (c.counters[k] || 0) + opts.extraCounters[k];
+  if (!c.token && isCreature(st, c) && c.iid) for (const a of st.bf) { const e = C(st, a); if (e.ctrl === c.ctrl && e.iid !== c.iid && def(e).name === "Tromell, Seymour's Butler") c.counters['+1/+1'] = (c.counters['+1/+1'] || 0) + 1; }
+  if (isCreature(st, c) && hasHardenedScales(st, c.ctrl) && c.counters['+1/+1']) c.counters['+1/+1'] += hasHardenedScales(st, c.ctrl);
+  if (c.kicks) c.counters.charge = c.kicks;
+  if (opts.quiet) return;
+  // triggers
+  fireCard(st, c, 'etb');
+  const sg = sagaChapters(d); if (sg && c.counters.lore) pushTrigger(st, c, `Chapter ${roman(c.counters.lore)} — ${sg.ch[c.counters.lore] || ''}`, 'Saga');
+  if (isLand(c)) fireAll(st, 'landfall', e => e.ctrl === c.ctrl, `${shortName(d.name)} entered`);
+  if (isCreature(st, c)) {
+    for (const a of st.bf) { const e = C(st, a); if (!e) continue; for (const tr of triggers(def(e))) {
+      if (tr.ev === 'creatureEnters' && e.ctrl === c.ctrl && (!tr.other || e.iid !== c.iid) && !(e.iid === c.iid && /^Whenever another|other/.test(tr.text) )) { if (e.iid === c.iid && tr.other) continue; pushTrigger(st, e, tr.text, `${shortName(cname(st, c.iid))} entered`); }
+      if (tr.ev === 'oppCreatureEnters' && e.ctrl !== c.ctrl) pushTrigger(st, e, tr.text, `${shortName(cname(st, c.iid))} entered`);
+    } }
+  }
+  if (/Equipment/.test(d.type || '')) fireAll(st, 'equipmentEnters', e => e.ctrl === c.ctrl, `${shortName(d.name)} entered`);
+}
+function hasHardenedScales(st, p) { return st.bf.filter(a => { const e = C(st, a); return e.ctrl === p && def(e).name === 'Hardened Scales'; }).length; }
+const roman = n => ['', 'I', 'II', 'III', 'IV', 'V', 'VI'][n] || n;
+export const fmtCounters = cn => Object.entries(cn || {}).filter(([, v]) => v).map(([k, v]) => `${v} ${k}`).join(', ');
+
+// ---------------- triggers (reminders on the stack) ----------------
+export function pushTrigger(st, c, text, why, extra = {}) {
+  if (extra.oncePerTurn) { st.once = st.once || {}; const k = c.iid + text; if (st.once[k] === st.turn.n) return; st.once[k] = st.turn.n; }
+  st.trigN = (st.trigN || 0) + 1;
+  st.stack.push({ id: 't' + st.trigN, kind: 'trigger', iid: c.iid, src: def(c).name, img: def(c).img, ctrl: c.ctrl ?? c.owner, text, why });
+  st.passes = {};
+}
+function fireCard(st, c, ev, why) { for (const tr of triggers(def(c))) if (tr.ev === ev) pushTrigger(st, c, tr.text, why); }
+function fireAll(st, ev, filter, why) { for (const a of st.bf.slice()) { const e = C(st, a); if (!e || !filter(e)) continue; for (const tr of triggers(def(e))) if (tr.ev === ev) pushTrigger(st, e, tr.text, why); } }
+
+// ---------------- setup ----------------
+function setup(st, a) {
+  st.players = a.seats.map((s, i) => ({ uid: s.uid, name: s.name, deck: s.deck, commander: s.commander, life: 40, poison: 0, cmdDmg: {}, lost: false, why: '', landDrops: 0, mull: 0, kept: false, pool: {}, monarch: false, emptyDraw: false, tax: {}, seat: i }));
+  st.z = {};
+  st.players.forEach((p, i) => {
+    st.z[i] = { library: [], hand: [], graveyard: [], exile: [], command: [] };
+    const deck = DB.decks[p.deck];
+    for (const [name, n] of deck.cards) for (let k = 0; k < n; k++) {
+      const iid = newCard(st, { name, owner: i, ctrl: i, zone: name === p.commander ? 'command' : 'library' });
+      if (name === p.commander) { st.cards[iid].isCmd = true; st.z[i].command.push(iid); } else st.z[i].library.push(iid);
+    }
+    shuffleArr(st.z[i].library, (a.seed + i * 7919) >>> 0);
+  });
+  st.first = a.first % st.players.length;
+  st.players.forEach((p, i) => draw(st, i, 7, true));
+  st.phase = 'mulligan';
+  log(st, null, `Game set up. ${pname(st, st.first)} goes first. Everyone draws seven.`);
+}
+
+function draw(st, p, n, quiet) {
+  const lib = st.z[p].library; let drawn = 0;
+  for (let i = 0; i < n; i++) {
+    if (!lib.length) { st.players[p].emptyDraw = true; break; }
+    const iid = lib.pop(); const c = C(st, iid); c.zone = 'hand'; st.z[p].hand.push(iid); drawn++;
+    if (st.phase === 'play') {
+      st.drawsThisTurn = st.drawsThisTurn || {}; st.drawsThisTurn[p] = (st.drawsThisTurn[p] || 0) + 1;
+      for (const a of st.bf) { const e = C(st, a); for (const tr of triggers(def(e))) {
+        if (tr.ev === 'youDraw' && e.ctrl === p) pushTrigger(st, e, tr.text, 'you drew a card');
+        if (tr.ev === 'oppDraw' && e.ctrl !== p && st.turn.active !== p) pushTrigger(st, e, tr.text, `${pname(st, p)} drew off-turn`, { oncePerTurn: true });
+      } }
+    }
+  }
+  if (!quiet) log(st, p, `${pname(st, p)} draws ${drawn === 1 ? 'a card' : drawn + ' cards'}${drawn < n ? ' (library empty!)' : ''}`);
+  return drawn;
+}
+
+function allKept(st) { return st.players.every(p => p.kept); }
+
+// ---------------- turn structure ----------------
+function beginTurn(st, p) {
+  st.turn.active = p; st.turn.n++; st.turn.step = 'untap';
+  st.players.forEach(pl => { pl.landDrops = 0; pl.pool = {}; });
+  st.spells = {}; st.drawsThisTurn = {}; st.leftGy = {}; st.lifeLost = {}; st.lifeGained = {}; st.counterPut = {};
+  log(st, p, `— Turn ${st.turn.n}: ${pname(st, p)} —`, { turnStart: true });
+  // untap
+  for (const a of st.bf) { const c = C(st, a); if (c.ctrl !== p) continue; c.sick = false; if (c.noUntap || !c.tapped) continue; if (c.counters?.stun > 0) { c.counters.stun--; log(st, p, `${shortName(cname(st, a))} stays tapped (stun counter removed)`); continue; } c.tapped = false; }
+  st.holds = {};
+}
+
+function enterStep(st, step) {
+  st.turn.step = step; st.passes = {}; st.holds = {};
+  const p = st.turn.active;
+  st.players.forEach(pl => pl.pool = {});
+  if (step === 'upkeep') {
+    for (const a of st.bf.slice()) { const e = C(st, a); if (!e) continue; for (const tr of triggers(def(e))) if (tr.ev === 'upkeep' && (tr.whose === 'each' || e.ctrl === p)) pushTrigger(st, e, tr.text, 'upkeep'); }
+  }
+  if (step === 'draw') {
+    const twoPlayerFirst = st.turn.n === 1 && st.players.length === 2;
+    if (!twoPlayerFirst) draw(st, p, 1);
+    for (const a of st.bf.slice()) { const e = C(st, a); if (!e || e.ctrl !== p) continue; for (const tr of triggers(def(e))) if (tr.ev === 'drawStep') pushTrigger(st, e, tr.text, 'draw step'); }
+  }
+  if (step === 'main1') {
+    // sagas: add lore counter after draw step
+    for (const a of st.bf.slice()) { const e = C(st, a); if (!e || e.ctrl !== p) continue; const sg = sagaChapters(def(e)); if (sg) { e.counters.lore = (e.counters.lore || 0) + 1; pushTrigger(st, e, `Chapter ${roman(e.counters.lore)} — ${sg.ch[e.counters.lore] || ''}`, 'Saga'); } }
+  }
+  if (step === 'combat') {
+    for (const a of st.bf.slice()) { const e = C(st, a); if (!e || e.ctrl !== p) continue; for (const tr of triggers(def(e))) if (tr.ev === 'beginCombat') pushTrigger(st, e, tr.text, 'beginning of combat'); }
+    st.combat = { attackers: {}, blocks: {}, blockOrder: {}, declared: false, blocksDone: {}, fsDone: false, regDone: false, blocked: {} };
+  }
+  if (step === 'damage') { combatDamage(st); }
+  if (step === 'endcombat') { for (const a of st.bf) { const c = C(st, a); c.attacking = null; c.blocking = null; } st.combat = null; }
+  if (step === 'main2') { for (const a of st.bf.slice()) { const e = C(st, a); if (!e || e.ctrl !== p) continue; for (const tr of triggers(def(e))) if (tr.ev === 'main2') pushTrigger(st, e, tr.text, 'second main phase'); } }
+  if (step === 'end') {
+    for (const a of st.bf.slice()) { const e = C(st, a); if (!e) continue; for (const tr of triggers(def(e))) if (tr.ev === 'endStep' && (tr.whose === 'each' || (tr.whose === 'you' && e.ctrl === p) || (tr.whose === 'opp' && e.ctrl !== p))) pushTrigger(st, e, tr.text, 'end step'); }
+    { const m = st.players.findIndex(x => x.monarch && !x.lost); if (m === p) { st.trigN = (st.trigN || 0) + 1; st.stack.push({ id: 't' + st.trigN, kind: 'trigger', iid: null, src: 'The Monarch', ctrl: m, text: 'At the beginning of your end step, draw a card.', why: 'monarch', auto: { draw: 1, who: m } }); } }
+    for (const a of st.bf.slice()) { const e = C(st, a); if (e && e.sacEot) pushTrigger(st, e, 'Sacrifice this creature at the beginning of the next end step.', 'end step', {}); if (e && e.exileEot) pushTrigger(st, e, 'Exile this creature (unearth/blitz).', 'end step'); }
+  }
+  if (step === 'cleanup') {
+    for (const a of st.bf) { const c = C(st, a); c.damage = 0; c.dt = false; c.eot = []; c.eotBase = null; if (c.animated === 'eot') c.animated = false; }
+  }
+}
+
+// Move through steps that need no input; stop where players act or triggers wait.
+function autoAdvance(st) {
+  for (let guard = 0; guard < 20; guard++) {
+    if (st.stack.length || st.over) return;
+    const s = st.turn.step;
+    if (s === 'untap') { enterStep(st, 'upkeep'); continue; }
+    if (s === 'upkeep') { enterStep(st, 'draw'); continue; }
+    if (s === 'draw') { enterStep(st, 'main1'); continue; }
+    if (s === 'combat') { enterStep(st, 'attackers'); return; }
+    if (s === 'endcombat') { enterStep(st, 'main2'); return; }
+    if (s === 'end') { enterStep(st, 'cleanup'); continue; }
+    if (s === 'cleanup') { nextTurn(st); return; }
+    return;
+  }
+}
+function nextTurn(st) {
+  const n = st.players.length; let p = st.turn.active;
+  for (let i = 0; i < n; i++) { p = (p + 1) % n; if (!st.players[p].lost) break; }
+  beginTurn(st, p);
+}
+
+function nextStep(st) {
+  const s = st.turn.step;
+  if (s === 'attackers' && st.combat && !Object.keys(st.combat.attackers).length) { enterStep(st, 'endcombat'); return; }
+  if (s === 'damage' && st.combat && st.combat.needsRegular) { combatDamage(st); return; }
+  if (s === 'cleanup') { nextTurn(st); return; }
+  const i = STEPS.indexOf(s);
+  enterStep(st, STEPS[i + 1] || 'cleanup');
+}
+
+// ---------------- combat ----------------
+function declareAttackers(st, a) {
+  const atk = {};
+  for (const [iid, def_] of Object.entries(a.attacks || {})) {
+    const c = C(st, iid); if (!c || c.zone !== 'battlefield') continue;
+    atk[iid] = def_; c.attacking = def_;
+    if (!kwOf(st, c).has('vigilance')) c.tapped = true;
+  }
+  st.combat.attackers = atk; st.combat.declared = true;
+  const ids = Object.keys(atk);
+  if (!ids.length) { log(st, a.p, `${pname(st, a.p)} attacks with nothing`); return; }
+  const by = {}; ids.forEach(i => { (by[atk[i]] = by[atk[i]] || []).push(shortName(cname(st, i))); });
+  log(st, a.p, `${pname(st, a.p)} attacks: ` + Object.entries(by).map(([d, l]) => `${l.join(', ')} → ${pname(st, +d)}`).join('; '));
+  // attack triggers
+  for (const i of ids) { const c = C(st, i); fireCard(st, c, 'attack'); for (const b of st.bf) { const e = C(st, b); if (e.attachedTo === i) for (const tr of triggers(def(e))) if (tr.ev === 'equippedAttack') pushTrigger(st, e, tr.text, `${shortName(cname(st, i))} attacked`); } }
+  for (const b of st.bf.slice()) { const e = C(st, b); if (e.ctrl !== a.p) continue; for (const tr of triggers(def(e))) {
+    if (tr.ev === 'youAttack') pushTrigger(st, e, tr.text, 'you attacked');
+    if (tr.ev === 'youAttackLegend' && ids.some(i => /Legendary/.test(def(C(st, i)).type || ''))) pushTrigger(st, e, tr.text, 'attacked with a legend');
+  } }
+  for (const d of new Set(Object.values(atk))) for (const b of st.bf.slice()) { const e = C(st, b); if (e.ctrl === +d) for (const tr of triggers(def(e))) if (tr.ev === 'attackedYou') pushTrigger(st, e, tr.text, `${pname(st, a.p)} attacked`); }
+  // Graveyard: Interceptor
+  for (const gi of st.z[a.p].graveyard) { const g = C(st, gi); if (g.name === "Interceptor, Shadow's Hound" && ids.some(i => /Legendary/.test(def(C(st, i)).type || ''))) st.stack.push({ id: 'g' + st.seq + gi, kind: 'trigger', iid: gi, src: g.name, img: def(g).img, ctrl: a.p, text: 'Whenever you attack with one or more legendary creatures, you may pay {2}{B}. If you do, return this card from your graveyard to the battlefield tapped and attacking.', why: 'from your graveyard' }); }
+}
+function declareBlockers(st, a) {
+  for (const [b, at] of Object.entries(a.blocks || {})) {
+    const c = C(st, b); if (!c || c.zone !== 'battlefield' || !st.combat.attackers[at]) continue;
+    st.combat.blocks[b] = at; c.blocking = at; st.combat.blocked[at] = true;
+    (st.combat.blockOrder[at] = st.combat.blockOrder[at] || []).push(b);
+  }
+  st.combat.blocksDone[a.p] = true;
+  const mine = Object.entries(a.blocks || {});
+  log(st, a.p, mine.length ? `${pname(st, a.p)} blocks: ` + mine.map(([b, at]) => `${shortName(cname(st, b))} blocks ${shortName(cname(st, at))}`).join('; ') : `${pname(st, a.p)} doesn't block`);
+}
+export function defenders(st) { return st.combat ? [...new Set(Object.values(st.combat.attackers).map(Number))].filter(d => !st.players[d].lost) : []; }
+
+function dealDamageToCreature(st, src, tgt, n, events) {
+  if (n <= 0) return 0;
+  if (tgt.counters?.shield) { tgt.counters.shield--; log(st, tgt.ctrl, `${shortName(cname(st, tgt.iid))}'s shield counter prevents the damage`); return 0; }
+  if (tgt.preventToCounters) { tgt.counters['+1/+1'] = (tgt.counters['+1/+1'] || 0) + n; return 0; }
+  tgt.damage += n; if (kwOf(st, src).has('deathtouch')) tgt.dt = true;
+  return n;
+}
+function lifeLoss(st, p, n, src) {
+  if (n <= 0) return;
+  st.players[p].life -= n; st.lifeLost = st.lifeLost || {}; st.lifeLost[p] = (st.lifeLost[p] || 0) + n;
+}
+function gainLife(st, p, n) { if (n <= 0) return; st.players[p].life += n; st.lifeGained = st.lifeGained || {}; st.lifeGained[p] = (st.lifeGained[p] || 0) + n; for (const a of st.bf) { const e = C(st, a); if (e.ctrl === p) for (const tr of triggers(def(e))) if (tr.ev === 'gainLife') pushTrigger(st, e, tr.text, 'you gained life', { oncePerTurn: /once each turn/.test(tr.text) }); } }
+
+function combatDamage(st) {
+  const cb = st.combat; if (!cb) return;
+  const atkIds = Object.keys(cb.attackers).filter(i => C(st, i)?.zone === 'battlefield');
+  const anyFS = [...atkIds, ...Object.keys(cb.blocks)].some(i => { const c = C(st, i); if (!c) return false; const k = kwOf(st, c); return k.has('first strike') || k.has('double strike'); });
+  let pass;
+  if (anyFS && !cb.fsDone) { pass = 'fs'; cb.fsDone = true; cb.needsRegular = true; }
+  else { pass = 'reg'; cb.needsRegular = false; cb.regDone = true; }
+  const deals = c => { const k = kwOf(st, c); if (pass === 'fs') return k.has('first strike') || k.has('double strike'); return !anyFS || k.has('double strike') || !(k.has('first strike')); };
+  const dmgCre = [], dmgPl = [], life = {};
+  const playerHits = {};
+  for (const ai of atkIds) {
+    const A = C(st, ai); if (!deals(A)) continue;
+    let pw = pt(st, A)[0]; if (pw <= 0) continue;
+    const k = kwOf(st, A);
+    const bl = (cb.blockOrder[ai] || []).filter(b => C(st, b)?.zone === 'battlefield' && cb.blocks[b] === ai);
+    if (!cb.blocked[ai]) { dmgPl.push([A, +cb.attackers[ai], pw]); continue; }
+    if (!bl.length) { if (k.has('trample')) dmgPl.push([A, +cb.attackers[ai], pw]); continue; }
+    for (let j = 0; j < bl.length && pw > 0; j++) {
+      const B = C(st, bl[j]); const [, bt] = pt(st, B);
+      const lethal = k.has('deathtouch') ? 1 : Math.max(0, bt - B.damage);
+      const give = (j === bl.length - 1 && !k.has('trample')) ? pw : Math.min(pw, lethal);
+      dmgCre.push([A, B, give]); pw -= give;
+    }
+    if (pw > 0 && k.has('trample')) dmgPl.push([A, +cb.attackers[ai], pw]);
+  }
+  for (const [bi, ai] of Object.entries(cb.blocks)) {
+    const B = C(st, bi), A = C(st, ai); if (!B || !A || B.zone !== 'battlefield' || A.zone !== 'battlefield' || !deals(B)) continue;
+    const pw = pt(st, B)[0]; if (pw > 0) dmgCre.push([B, A, pw]);
+  }
+  const lines = [];
+  for (const [S, T, n] of dmgCre) { const dealt = dealDamageToCreature(st, S, T, n); if (dealt && kwOf(st, S).has('lifelink')) life[S.ctrl] = (life[S.ctrl] || 0) + dealt; if (dealt) lines.push(`${shortName(cname(st, S.iid))} deals ${dealt} to ${shortName(cname(st, T.iid))}`); }
+  for (const [S, p, n] of dmgPl) {
+    lifeLoss(st, p, n, S);
+    if (S.isCmd) st.players[p].cmdDmg[S.iid] = (st.players[p].cmdDmg[S.iid] || 0) + n;
+    if (kwOf(st, S).has('lifelink')) life[S.ctrl] = (life[S.ctrl] || 0) + n;
+    lines.push(`${shortName(cname(st, S.iid))} deals ${n} to ${pname(st, p)}${S.isCmd ? ' (commander)' : ''}`);
+    playerHits[S.ctrl] = playerHits[S.ctrl] || []; playerHits[S.ctrl].push([S, p, n]);
+  }
+  for (const p in life) gainLife(st, +p, life[p]);
+  log(st, st.turn.active, (pass === 'fs' ? 'First-strike damage: ' : 'Combat damage: ') + (lines.join('; ') || 'none'));
+  // combat damage triggers
+  for (const [ctrl, hits] of Object.entries(playerHits)) {
+    for (const [S, p, n] of hits) {
+      fireCard(st, S, 'combatDamagePlayer', `hit ${pname(st, p)} for ${n}`);
+      for (const b of st.bf) { const e = C(st, b); if (e.attachedTo === S.iid) for (const tr of triggers(def(e))) if (tr.ev === 'equippedCombatDamage') pushTrigger(st, e, tr.text, `${shortName(cname(st, S.iid))} hit ${pname(st, p)}`); }
+    }
+    const once = new Set();
+    for (const b of st.bf.slice()) { const e = C(st, b); if (e.ctrl !== +ctrl) continue; for (const tr of triggers(def(e))) if (tr.ev === 'yourCombatDamage') {
+      if (/Vehicle/.test(tr.text)) { hits.filter(h => /Vehicle/.test(def(h[0]).type || '')).forEach(h => pushTrigger(st, e, tr.text, `${shortName(cname(st, h[0].iid))} hit`)); continue; }
+      if (/one or more/.test(tr.text)) { const k = e.iid + tr.text; if (!once.has(k)) { once.add(k); pushTrigger(st, e, tr.text, 'your creatures dealt combat damage'); } }
+      else hits.forEach(h => pushTrigger(st, e, tr.text, `${shortName(cname(st, h[0].iid))} hit ${pname(st, h[1])}`));
+    } }
+  }
+}
+
+// ---------------- state-based actions ----------------
+function sba(st) {
+  for (let loop = 0; loop < 30; loop++) {
+    let changed = false;
+    st.players.forEach((p, i) => {
+      if (p.lost) return;
+      let why = null;
+      if (p.life <= 0) why = 'life reached 0';
+      else if (p.poison >= 10) why = '10 poison counters';
+      else if (Object.values(p.cmdDmg).some(v => v >= 21)) why = '21 commander damage';
+      else if (p.emptyDraw) why = 'drew from an empty library';
+      if (why) { playerLoses(st, i, why); changed = true; }
+    });
+    for (const a of st.bf.slice()) {
+      const c = C(st, a); if (!c) continue;
+      if (isCreature(st, c)) {
+        const [, t] = pt(st, c); const ind = kwOf(st, c).has('indestructible');
+        if (t <= 0) { log(st, c.ctrl, `${shortName(cname(st, a))} dies (0 toughness)`); move(st, a, 'graveyard'); changed = true; continue; }
+        if (!ind && ((c.damage >= t) || (c.dt && c.damage > 0))) { log(st, c.ctrl, `${shortName(cname(st, a))} dies`); move(st, a, 'graveyard'); changed = true; continue; }
+      }
+      const cn = c.counters;
+      if (cn['+1/+1'] && cn['-1/-1']) { const m = Math.min(cn['+1/+1'], cn['-1/-1']); cn['+1/+1'] -= m; cn['-1/-1'] -= m; changed = true; }
+      const d = def(c);
+      if (c.attachedTo && !C(st, c.attachedTo)) { c.attachedTo = null; if (/Aura/.test(d.type || '')) { move(st, a, 'graveyard'); changed = true; continue; } }
+      if (/Aura/.test(d.type || '') && !c.attachedTo && !c.faceDown && st.phase === 'play' && c.auraChecked) { move(st, a, 'graveyard'); changed = true; continue; }
+      const sg = sagaChapters(d);
+      if (sg && (c.counters.lore || 0) >= sg.max && !st.stack.some(s => s.iid === a)) { log(st, c.ctrl, `${shortName(d.name)} is sacrificed (final chapter)`); move(st, a, 'graveyard'); changed = true; continue; }
+    }
+    const al = alive(st);
+    if (!st.over && st.phase === 'play' && al.length <= 1) { endGame(st, al[0] ?? null, 'last player standing'); changed = true; }
+    if (!changed) break;
+  }
+}
+function playerLoses(st, i, why) {
+  const p = st.players[i]; p.lost = true; p.why = why; p.monarch = false;
+  log(st, i, `${p.name} is out — ${why}.`, { big: true });
+  for (const a of st.bf.slice()) { const c = C(st, a); if (!c) continue; if (c.owner === i) { removeFrom(st, c); c.zone = 'gone'; } else if (c.ctrl === i) c.ctrl = c.owner; }
+  st.stack = st.stack.filter(s => s.ctrl !== i);
+  if (st.turn.active === i && st.phase === 'play' && alive(st).length > 1) { st.stack = []; nextTurn(st); }
+}
+function endGame(st, winner, how) {
+  st.over = true; st.winner = winner; st.how = how; st.phase = 'over';
+  log(st, winner, winner == null ? 'Game over — no winner.' : `${pname(st, winner)} wins (${how})!`, { big: true });
+}
+
+// ---------------- stack resolution ----------------
+function resolveTop(st) {
+  const it = st.stack.pop(); if (!it) return;
+  st.passes = {};
+  st.resolved = (st.resolved || []).slice(-6);
+  st.resolved.push({ seq: st.seq, id: it.id, kind: it.kind, ctrl: it.ctrl, src: it.src, label: it.label, text: it.text, x: it.x, targets: it.targets, iid: it.iid, why: it.why });
+  if (it.kind === 'spell') {
+    const c = C(st, it.iid); if (!c) return;
+    const d = def(c); const face = it.face != null && d.faces ? d.faces[it.face] : null;
+    const tl = face ? face.type_line : d.type;
+    const permanent = ['Creature', 'Artifact', 'Enchantment', 'Land', 'Planeswalker', 'Battle'].some(t => (tl || '').includes(t));
+    log(st, it.ctrl, `${shortName(it.label || d.name)} resolves`);
+    if (permanent && !face) {
+      c.zone = 'stack';
+      move(st, c.iid, 'battlefield', { ctrl: it.ctrl, x: it.x, extraCounters: it.extraCounters });
+      if (it.blitz) { c.sacEot = true; c.eot.push({ kw: ['haste'] }); }
+      if (/Aura/.test(d.type || '') && it.target) c.attachedTo = it.target;
+    } else {
+      c.zone = 'stack';
+      if (it.adventure) { move(st, c.iid, 'exile'); c.onAdventure = true; }
+      else if (it.flashback || it.rebound === false) move(st, c.iid, 'exile', { noCmdRedirect: true });
+      else if (it.rebound) { move(st, c.iid, 'exile'); c.rebound = true; }
+      else move(st, c.iid, 'graveyard');
+    }
+  } else {
+    log(st, it.ctrl, `${it.src ? shortName(it.src) + ': ' : ''}${it.kind === 'trigger' ? 'trigger' : 'ability'} resolves`);
+    if (it.auto?.draw) draw(st, it.auto.who, it.auto.draw);
+    if (it.equip && it.target && C(st, it.iid)?.zone === 'battlefield' && C(st, it.target)?.zone === 'battlefield') { C(st, it.iid).attachedTo = it.target; log(st, it.ctrl, `${shortName(cname(st, it.iid))} attached to ${shortName(cname(st, it.target))}`); }
+  }
+}
+
+// ---------------- casting & mana ----------------
+function payMana(st, p, pay) {
+  if (!pay) return;
+  for (const s of pay.sources || []) {
+    const c = C(st, s.iid); if (!c || c.zone !== 'battlefield') continue;
+    if (s.tap !== false) c.tapped = true;
+    if (s.sacrifice) move(st, s.iid, 'graveyard');
+    if (s.pain) lifeLoss(st, p, 1);
+    if (s.mill) mill(st, p, 1, true);
+  }
+  const pool = st.players[p].pool;
+  for (const k in pay.pool || {}) pool[k] = Math.max(0, (pool[k] || 0) - pay.pool[k]);
+  if (pay.life) lifeLoss(st, p, pay.life);
+}
+function mill(st, p, n, quiet) {
+  const lib = st.z[p].library; const names = [];
+  for (let i = 0; i < n && lib.length; i++) { const iid = lib[lib.length - 1]; names.push(cname(st, iid)); move(st, iid, 'graveyard'); }
+  if (!quiet) log(st, p, `${pname(st, p)} mills ${names.length}: ${names.join(', ') || 'nothing'}`);
+  return names;
+}
+
+function castSpell(st, a) {
+  const c = C(st, a.iid); if (!c) return;
+  const d = def(c); const from = c.zone;
+  if (from === 'command') { st.players[a.p].tax[a.iid] = (st.players[a.p].tax[a.iid] || 0) + 1; }
+  payMana(st, a.p, a.pay);
+  removeFrom(st, c); c.zone = 'stack'; c.ctrl = a.p; c.revealed = false; c.faceDown = false;
+  const face = a.face != null && d.faces ? d.faces[a.face] : null;
+  const label = face ? face.name : d.name;
+  st.stack.push({ id: 'sp' + st.seq, kind: 'spell', iid: a.iid, src: d.name, label, img: d.img, ctrl: a.p, from, x: a.x, face: a.face, adventure: a.face === 1 && d.layout === 'adventure', flashback: a.alt === 'flashback', blitz: a.alt === 'blitz', rebound: /Rebound/.test(d.text || '') && from === 'hand' ? true : undefined, target: a.target, targets: a.targets, extraCounters: a.extraCounters, text: face ? face.oracle_text : d.text });
+  st.passes = { [a.p]: true };
+  const how = a.alt ? ` (${a.alt})` : from !== 'hand' ? ` from ${from === 'command' ? 'the command zone' : 'their ' + from}` : '';
+  log(st, a.p, `${pname(st, a.p)} casts ${label}${a.x != null ? ` (X=${a.x})` : ''}${how}`, { card: d.name });
+  if (from === 'graveyard') { st.leftGy[a.p] = true; }
+  // cast triggers
+  const tl = face ? face.type_line : d.type;
+  const creature = /Creature/.test(tl || ''); const ins = /Instant|Sorcery/.test(tl || '');
+  const sp = st.spells[a.p] = st.spells[a.p] || { all: 0, noncreature: 0 };
+  sp.all++; if (!creature) sp.noncreature++;
+  const mv = face ? 0 : d.cmc || 0;
+  const colors = d.colors || [];
+  const hist = /Artifact|Legendary|Saga/.test(tl || '');
+  for (const b of st.bf.slice()) { const e = C(st, b); if (!e) continue; for (const tr of triggers(def(e))) {
+    const mine = e.ctrl === a.p; let hit = false;
+    if (mine && tr.ev === 'castNoncreature' && !creature) hit = !/mana value 3 or greater/.test(tr.text) || mv >= 3;
+    if (mine && tr.ev === 'castInstantSorcery' && ins) hit = true;
+    if (mine && tr.ev === 'castAny') hit = true;
+    if (mine && tr.ev === 'castHistoric' && hist) hit = true;
+    if (mine && tr.ev === 'castWhite' && colors.includes('W')) hit = true;
+    if (mine && tr.ev === 'castBlack' && colors.includes('B')) hit = true;
+    if (mine && tr.ev === 'castSecond' && sp.all === 2) hit = true;
+    if (!mine && tr.ev === 'oppCast') hit = true;
+    if (tr.ev === 'anyCast') hit = true;
+    if (hit) pushTrigger(st, e, tr.text, `${pname(st, a.p)} cast ${shortName(label)}`, { oncePerTurn: /Do this only once each turn|only once each turn/.test(tr.text) });
+  } }
+  // triggers go above the spell on the stack: move spell to below new triggers
+  const idx = st.stack.findIndex(s => s.id === 'sp' + st.seq);
+  if (idx >= 0 && idx < st.stack.length - 1) { const [sItem] = st.stack.splice(idx, 1); st.stack.splice(idx, 0, sItem); }
+  st.passes = { [a.p]: true };
+}
+
+// ---------------- reducer ----------------
+export function apply(st, a) {
+  st.seq++;
+  const p = a.p;
+  st.lastActor = p;
+  try {
+    switch (a.t) {
+      case 'setup': setup(st, a); break;
+      case 'mulligan': {
+        const pl = st.players[p]; if (pl.kept) break;
+        const z = st.z[p]; z.library.push(...z.hand); z.hand.forEach(i => C(st, i).zone = 'library'); z.hand = [];
+        shuffleArr(z.library, a.seed); pl.mull++; draw(st, p, 7, true);
+        log(st, p, `${pl.name} mulligans (${pl.mull})`); break;
+      }
+      case 'keep': {
+        const pl = st.players[p]; if (pl.kept) break;
+        for (const iid of a.bottom || []) { const z = st.z[p]; z.hand.splice(z.hand.indexOf(iid), 1); C(st, iid).zone = 'library'; z.library.unshift(iid); }
+        pl.kept = true; log(st, p, `${pl.name} keeps ${7 - (a.bottom || []).length}${pl.mull ? ` after ${pl.mull} mulligan${pl.mull > 1 ? 's' : ''}` : ''}`);
+        if (allKept(st)) { st.phase = 'play'; beginTurn(st, st.first); }
+        break;
+      }
+      case 'next': if (st.stack.length) break; nextStep(st); break;
+      case 'toStep': { if (st.stack.length) break; const target = STEPS.indexOf(a.step); const n0 = st.turn.n; for (let g = 0; g < 14 && STEPS.indexOf(st.turn.step) < target && !st.stack.length && st.turn.n === n0; g++) { if (st.turn.step === 'attackers' && st.combat && !st.combat.declared && target > STEPS.indexOf('attackers')) st.combat.declared = true; nextStep(st); } break; }
+      case 'endTurn': {
+        // explicit "skip ahead": move step by step to the end step, stopping if anything goes on the stack
+        if (st.stack.length) break;
+        for (let g = 0; g < 14 && !st.stack.length && !st.over && STEPS.indexOf(st.turn.step) < STEPS.indexOf('end'); g++) {
+          if (st.turn.step === 'attackers' && st.combat && !st.combat.declared) st.combat.declared = true;
+          nextStep(st);
+        }
+        break;
+      }
+      case 'hold': { st.holds = st.holds || {}; if (a.v) st.holds[p] = true; else delete st.holds[p]; log(st, p, a.v ? `${pname(st, p)}: hold on!` : `${pname(st, p)} is ready`, { quiet: !a.v }); break; }
+      case 'pass': {
+        if (!st.stack.length) break;
+        st.passes[p] = true;
+        if (alive(st).every(i => st.passes[i])) { resolveTop(st); }
+        break;
+      }
+      case 'forceResolve': if (st.stack.length) { log(st, p, `${pname(st, p)} resolves the top of the stack`); resolveTop(st); } break;
+      case 'removeStack': { const i = st.stack.findIndex(s => s.id === a.id); if (i >= 0) { const [it] = st.stack.splice(i, 1); st.passes = {}; if (it.kind === 'spell') { const c = C(st, it.iid); c.zone = 'stack'; move(st, it.iid, a.to || 'graveyard'); log(st, p, `${shortName(it.label || it.src)} is countered`); } else log(st, p, `${pname(st, p)} removes ${it.src ? shortName(it.src) + "'s " : ''}${it.kind} from the stack`); } break; }
+      case 'cast': castSpell(st, a); break;
+      case 'playLand': {
+        const c = C(st, a.iid); if (!c) break; st.players[p].landDrops++;
+        const from = c.zone; move(st, a.iid, 'battlefield', { ctrl: p });
+        log(st, p, `${pname(st, p)} plays ${def(c).name}${c.tapped ? ' (tapped)' : ''}${from !== 'hand' ? ` from ${from}` : ''}`, { card: def(c).name });
+        if (from === 'graveyard') st.leftGy[p] = true;
+        break;
+      }
+      case 'activate': {
+        const c = C(st, a.iid); if (!c) break; payMana(st, p, a.pay);
+        if (a.tap) c.tapped = true;
+        if (a.sacrifice) move(st, a.iid, 'graveyard');
+        if (a.removeCounter) { c.counters[a.removeCounter] = Math.max(0, (c.counters[a.removeCounter] || 0) - 1); }
+        if (a.crewWith) { a.crewWith.forEach(i => { const x = C(st, i); if (x) x.tapped = true; }); c.animated = 'eot'; log(st, p, `${pname(st, p)} crews ${shortName(def(c).name)}`); break; }
+        st.stack.push({ id: 'ab' + st.seq, kind: 'ability', iid: a.iid, src: def(c).name, img: def(c).img, ctrl: p, text: a.text, equip: a.equip, target: a.target });
+        st.passes = { [p]: true };
+        log(st, p, `${pname(st, p)} activates ${shortName(def(c).name)}: ${a.text}`);
+        break;
+      }
+      case 'addMana': {
+        const c = C(st, a.iid); if (!c) break;
+        if (a.tap !== false) c.tapped = true; if (a.sacrifice) move(st, a.iid, 'graveyard'); if (a.pain) lifeLoss(st, p, 1);
+        const pool = st.players[p].pool; pool[a.color] = (pool[a.color] || 0) + (a.amount || 1);
+        log(st, p, `${pname(st, p)} taps ${shortName(cname(st, a.iid))} for ${'{' + a.color + '}'.repeat(1)}${a.amount > 1 ? ' ×' + a.amount : ''}`, { quiet: true });
+        break;
+      }
+      case 'clearPool': st.players[p].pool = {}; break;
+      case 'trigger': { const c = C(st, a.iid); if (!c) break; pushTrigger(st, c, a.text, 'added by hand'); break; }
+      case 'move': {
+        if (a.pay) payMana(st, p, a.pay);
+        const names = []; let hidden = 0;
+        for (const iid of a.iids) {
+          const c = C(st, iid); if (!c) continue;
+          const pub = !['library', 'hand'].includes(c.zone) || !['library', 'hand'].includes(a.to) || a.reveal;
+          if (a.faceDown) hidden++; else if (pub || a.to === 'battlefield' || a.to === 'graveyard' || a.to === 'exile') names.push(cname(st, iid)); else hidden++;
+          if (c.zone === 'graveyard' && a.to !== 'graveyard') st.leftGy[c.owner] = true;
+          if (c.zone === 'graveyard' && a.to !== 'graveyard') for (const b of st.bf) { const e = C(st, b); if (e.ctrl === c.owner) for (const tr of triggers(def(e))) if (tr.ev === 'leaveGraveyard' && (!/creature card/.test(tr.text) || isType(def(c), 'Creature'))) pushTrigger(st, e, tr.text, `${shortName(def(c).name)} left the graveyard`); }
+          if (c.zone === 'battlefield' && a.to === 'graveyard' && a.verb === 'sacrifices' && def(c).name === 'Clue') for (const b of st.bf) { const e = C(st, b); if (e.ctrl === p) for (const tr of triggers(def(e))) if (tr.ev === 'sacClue') pushTrigger(st, e, tr.text, 'you sacrificed a Clue'); }
+          move(st, iid, a.to, { ctrl: a.ctrl ?? (a.to === 'battlefield' ? p : undefined), pos: a.pos, tapped: a.tapped, faceDown: a.faceDown, x: a.x });
+          const mc = C(st, iid);
+          if (mc && a.to === 'exile' && a.faceDown) mc.exiledFaceDown = true;
+          if (mc && a.to !== 'exile') mc.exiledFaceDown = false;
+          if (mc && a.to === 'battlefield' && a.attacking != null && st.combat) { st.combat.attackers[iid] = a.attacking; mc.attacking = a.attacking; }
+          if (mc && a.to === 'battlefield' && a.unearth) { mc.exileEot = true; mc.mods.push({ kw: ['haste'] }); }
+        }
+        const where = { graveyard: 'the graveyard', exile: 'exile', hand: 'hand', library: a.pos === 'bottom' ? 'the bottom of the library' : 'the top of the library', battlefield: 'the battlefield', command: 'the command zone' }[a.to];
+        const verb = a.verb || 'moves';
+        log(st, p, `${pname(st, p)} ${verb} ${[...names, ...(hidden ? [hidden + ' hidden card' + (hidden > 1 ? 's' : '')] : [])].join(', ')}${a.verb ? '' : ' to ' + where}${a.tapped ? ' (tapped)' : ''}`);
+        if (a.shuffle) { shuffleArr(st.z[p].library, a.seed); log(st, p, `${pname(st, p)} shuffles`); }
+        break;
+      }
+      case 'tap': for (const i of a.iids) { const c = C(st, i); if (c) c.tapped = a.v; } log(st, p, `${pname(st, p)} ${a.v ? 'taps' : 'untaps'} ${a.iids.map(i => shortName(cname(st, i))).join(', ')}`, { quiet: true }); break;
+      case 'counter': {
+        const c = C(st, a.iid); if (!c) break;
+        let n = a.delta;
+        if (n > 0 && a.kind === '+1/+1' && isCreature(st, c)) { n += hasHardenedScales(st, c.ctrl); st.counterPut = st.counterPut || {}; st.counterPut[p] = true;
+          for (const b of st.bf) { const e = C(st, b); if (e.ctrl === p) for (const tr of triggers(def(e))) if (tr.ev === 'counters' && (e.iid === c.iid || /Whenever you put/.test(tr.text))) { if (/creature you don't control/.test(tr.text) && c.ctrl === p) continue; pushTrigger(st, e, tr.text, `counter on ${shortName(cname(st, c.iid))}`); } } }
+        c.counters[a.kind] = Math.max(0, (c.counters[a.kind] || 0) + n);
+        log(st, p, `${shortName(cname(st, a.iid))}: ${n > 0 ? '+' : ''}${n} ${a.kind} (now ${c.counters[a.kind]})`);
+        break;
+      }
+      case 'moveCounter': { const f = C(st, a.from), t = C(st, a.to); if (!f || !t || !(f.counters[a.kind] > 0)) break; f.counters[a.kind]--; t.counters[a.kind] = (t.counters[a.kind] || 0) + 1; log(st, p, `Moves a ${a.kind} counter from ${shortName(cname(st, a.from))} to ${shortName(cname(st, a.to))}`); break; }
+      case 'proliferate': {
+        for (const i of a.iids || []) { const c = C(st, i); if (!c) continue; for (const k of Object.keys(c.counters)) if (c.counters[k] > 0) c.counters[k] += (k === '+1/+1' && isCreature(st, c) ? 1 + hasHardenedScales(st, c.ctrl) : 1); }
+        for (const pi of a.players || []) { if (st.players[pi].poison > 0) st.players[pi].poison++; }
+        log(st, p, `${pname(st, p)} proliferates: ${(a.iids || []).map(i => shortName(cname(st, i))).join(', ') || 'nothing'}`); break;
+      }
+      case 'life': {
+        const t = a.target; if (a.delta < 0) lifeLoss(st, t, -a.delta); else gainLife(st, t, a.delta);
+        if (a.cmdSrc && a.delta < 0) st.players[t].cmdDmg[a.cmdSrc] = (st.players[t].cmdDmg[a.cmdSrc] || 0) - a.delta;
+        log(st, p, `${pname(st, t)} ${a.delta < 0 ? 'loses' : 'gains'} ${Math.abs(a.delta)} life${a.reason ? ' (' + a.reason + ')' : ''} → ${st.players[t].life}`);
+        break;
+      }
+      case 'setLife': st.players[a.target].life = a.v; log(st, p, `${pname(st, a.target)}'s life set to ${a.v}`); break;
+      case 'poison': st.players[a.target].poison = Math.max(0, st.players[a.target].poison + a.delta); log(st, p, `${pname(st, a.target)} poison → ${st.players[a.target].poison}`); break;
+      case 'cmdDmg': { const pl = st.players[a.target]; pl.cmdDmg[a.src] = Math.max(0, (pl.cmdDmg[a.src] || 0) + a.delta); if (a.delta > 0) lifeLoss(st, a.target, a.delta); else pl.life -= a.delta; log(st, p, `Commander damage to ${pl.name} from ${shortName(cname(st, a.src))}: ${pl.cmdDmg[a.src]}`); break; }
+      case 'damage': {
+        if (a.toPlayer != null) { lifeLoss(st, a.toPlayer, a.n); const s = C(st, a.src); if (s && kwOf(st, s).has('lifelink')) gainLife(st, s.ctrl, a.n); log(st, p, `${a.src ? shortName(cname(st, a.src)) : pname(st, p)} deals ${a.n} damage to ${pname(st, a.toPlayer)}`); }
+        else { const t = C(st, a.iid); const s = C(st, a.src) || t; if (t) { const d = dealDamageToCreature(st, s, t, a.n); if (s && s !== t && d && kwOf(st, s).has('lifelink')) gainLife(st, s.ctrl, d); log(st, p, `${a.src ? shortName(cname(st, a.src)) : pname(st, p)} deals ${a.n} damage to ${shortName(cname(st, a.iid))}`); } }
+        break;
+      }
+      case 'draw': draw(st, a.target ?? p, a.n || 1); break;
+      case 'mill': mill(st, a.target ?? p, a.n || 1); break;
+      case 'shuffle': shuffleArr(st.z[a.target ?? p].library, a.seed); log(st, p, `${pname(st, a.target ?? p)} shuffles their library`); break;
+      case 'arrangeTop': {
+        // a.top: iids in order, first = new top. a.bottom: iids to bottom. a.graveyard: to graveyard (surveil). a.hand: to hand.
+        const lib = st.z[a.target ?? p].library; const all = [...(a.top || []), ...(a.bottom || []), ...(a.graveyard || []), ...(a.hand || []), ...(a.exile || [])];
+        for (const i of all) { const k = lib.indexOf(i); if (k >= 0) lib.splice(k, 1); }
+        lib.push(...[...(a.top || [])].reverse()); lib.unshift(...(a.bottom || []));
+        for (const i of a.graveyard || []) { C(st, i).zone = 'library'; lib.push(i); move(st, i, 'graveyard'); }
+        for (const i of a.hand || []) { C(st, i).zone = 'library'; lib.push(i); move(st, i, 'hand'); }
+        for (const i of a.exile || []) { C(st, i).zone = 'library'; lib.push(i); move(st, i, 'exile', { faceDown: a.exileFaceDown }); if (a.exileFaceDown) C(st, i).exiledFaceDown = true; }
+        const parts = [];
+        if (a.top?.length) parts.push(`${a.top.length} on top`); if (a.bottom?.length) parts.push(`${a.bottom.length} on the bottom`);
+        if (a.graveyard?.length) parts.push(`${a.graveyard.map(i => cname(st, i)).join(', ')} into the graveyard`);
+        if (a.hand?.length) parts.push(`${a.reveal ? a.hand.map(i => cname(st, i)).join(', ') : a.hand.length + ' card' + (a.hand.length > 1 ? 's' : '')} into hand`);
+        if (a.exile?.length) parts.push(`${a.exile.length} exiled${a.exileFaceDown ? ' face down' : ''}`);
+        log(st, p, `${pname(st, p)} ${a.verb || 'looks at the top'}${a.n ? ' ' + a.n : ''}: ${parts.join(', ') || 'no change'}`);
+        break;
+      }
+      case 'peek': log(st, p, `${pname(st, p)} looks at ${a.what}`); break;
+      case 'reveal': { const names = a.iids.map(i => cname(st, i)); st.reveal = { by: p, iids: a.iids, seq: st.seq }; a.iids.forEach(i => { const c = C(st, i); if (c) c.revealed = st.seq; }); log(st, p, `${pname(st, p)} reveals ${names.join(', ')}${a.to != null ? ' to ' + pname(st, a.to) : ''}`, { reveal: a.iids, to: a.to }); break; }
+      case 'token': {
+        const n = a.n || 1; const made = [];
+        for (let k = 0; k < n; k++) {
+          const props = { name: a.copyOf ? (def(C(st, a.copyOf)) || DB.cards[a.copyOfName] || {}).name : (DB.tokens[a.tokenId]?.name || a.custom?.name || 'Token'), owner: p, ctrl: a.ctrl ?? p, zone: 'none', token: a.tokenId || (a.copyOf ? 'copy' : 'custom') };
+          if (a.copyOf) props.copyOf = def(C(st, a.copyOf)).name;
+          if (a.custom) { const key = 'custom:' + a.custom.name + ':' + a.custom.power + '/' + a.custom.toughness; CUSTOM_REG(key, a.custom); props.token = key; }
+          const iid = newCard(st, props); st.cards[iid].zone = 'none';
+          move(st, iid, 'battlefield', { ctrl: a.ctrl ?? p, tapped: a.tapped });
+          if (a.attacking != null && st.combat) { st.combat.attackers[iid] = a.attacking; st.cards[iid].attacking = a.attacking; }
+          if (a.counters) for (const [kk, vv] of (Array.isArray(a.counters) ? a.counters : Object.entries(a.counters))) st.cards[iid].counters[kk] = (st.cards[iid].counters[kk] || 0) + vv;
+          made.push(iid);
+        }
+        log(st, p, `${pname(st, p)} creates ${n > 1 ? n + '× ' : ''}${cname(st, made[0])}${a.tapped ? ' (tapped)' : ''}`);
+        break;
+      }
+      case 'attach': { const c = C(st, a.iid); if (!c) break; c.attachedTo = a.to || null; log(st, p, a.to ? `${shortName(cname(st, a.iid))} attached to ${shortName(cname(st, a.to))}` : `${shortName(cname(st, a.iid))} unattached`); break; }
+      case 'control': { const c = C(st, a.iid); if (!c) break; c.ctrl = a.to; c.sick = true; if (c.attachedTo && C(st, c.attachedTo)?.ctrl !== a.to && /Equipment/.test(def(c).type || '')) c.attachedTo = null; log(st, p, `${pname(st, a.to)} gains control of ${shortName(cname(st, a.iid))}`); break; }
+      case 'mod': {
+        const c = C(st, a.iid); if (!c) break;
+        const m = { p: a.pw || 0, t: a.tg || 0, kw: a.kw || [] };
+        if (a.setBase) { if (a.until === 'eot') c.eotBase = [a.pw, a.tg]; else c.base = [a.pw, a.tg]; }
+        else (a.until === 'eot' ? c.eot : c.mods).push(m);
+        log(st, p, `${shortName(cname(st, a.iid))} ${a.setBase ? `becomes ${a.pw}/${a.tg}` : `gets ${a.pw >= 0 ? '+' : ''}${a.pw}/${a.tg >= 0 ? '+' : ''}${a.tg}`}${m.kw.length ? (a.setBase || a.pw || a.tg ? ' and ' : ' gains ') + m.kw.join(', ') : ''}${a.until === 'eot' ? ' until end of turn' : ''}`);
+        break;
+      }
+      case 'clearMods': { const c = C(st, a.iid); if (c) { c.mods = []; c.eot = []; c.base = null; c.eotBase = null; } log(st, p, `${shortName(cname(st, a.iid))}: modifications cleared`); break; }
+      case 'faceDown': { const c = C(st, a.iid); if (c) { c.faceDown = a.v; } log(st, p, `${pname(st, p)} turns a card face ${a.v ? 'down' : 'up'}`); break; }
+      case 'declareAttackers': if (st.combat && st.turn.step === 'attackers' && !st.combat.declared) declareAttackers(st, a); break;
+      case 'declareBlockers': if (st.combat && st.turn.step === 'blockers' && !st.combat.blocksDone[p]) declareBlockers(st, a); break;
+      case 'markAttack': { const c = C(st, a.iid); if (c && st.combat) { st.combat.attackers[a.iid] = a.d; c.attacking = a.d; log(st, p, `${shortName(cname(st, a.iid))} is attacking ${pname(st, a.d)}`); } break; }
+      case 'reorderBlockers': if (st.combat) st.combat.blockOrder[a.attacker] = a.order; break;
+      case 'monarch': st.players.forEach((pl, i) => pl.monarch = i === a.target); log(st, p, `${pname(st, a.target)} becomes the monarch`); break;
+      case 'roll': log(st, p, a.sides === 2 ? `${pname(st, p)} flips a coin: ${rng(a.seed)() < .5 ? 'heads' : 'tails'}` : `${pname(st, p)} rolls a d${a.sides}: ${1 + Math.floor(rng(a.seed)() * a.sides)}`, { big: true }); break;
+      case 'concede': if (!st.players[p].lost) { playerLoses(st, p, 'conceded'); } break;
+      case 'declareWinner': if (!st.over) endGame(st, a.winner, a.winner == null ? 'game called' : 'declared winner'); break;
+      case 'note': log(st, p, `${pname(st, p)}: ${a.text}`); break;
+      case 'landDrop': st.players[p].landDrops = Math.max(0, st.players[p].landDrops + a.delta); break;
+      case 'damageReset': { const c = C(st, a.iid); if (c) { c.damage = 0; c.dt = false; } break; }
+      case 'noUntap': { const c = C(st, a.iid); if (c) c.noUntap = a.v; break; }
+      case 'sacEot': { const c = C(st, a.iid); if (c) c.sacEot = a.v; break; }
+      case 'goad': { const c = C(st, a.iid); if (c) c.goaded = a.v; log(st, p, `${shortName(cname(st, a.iid))} is ${a.v ? '' : 'no longer '}goaded`); break; }
+      case 'preventToCounters': { const c = C(st, a.iid); if (c) c.preventToCounters = true; break; }
+      default: break;
+    }
+  } catch (e) { log(st, p, `⚠ engine error on ${a.t}: ${e.message}`); console.error(e); }
+  if (st.phase === 'play' || st.phase === 'over') sba(st);
+  return st;
+}
+const CUSTOM_REG = (k, v) => { if (!DB.tokens[k]) DB.tokens[k] = { name: v.name, type: 'Token Creature — ' + v.name, power: String(v.power), toughness: String(v.toughness), text: v.text || '', kw: v.kw || [], colors: v.colors || [] }; };
+
+export function replay(actions) { const st = newState(); for (const a of actions) apply(st, a); return st; }
+
+// ---------------- helpers for UI: mana sources & auto payment ----------------
+export function manaSources(st, p) {
+  const out = [];
+  const pl = st.players[p]; const cmdCi = (DB.cards[pl.commander]?.ci) || [];
+  for (const a of st.bf) {
+    const c = C(st, a); if (c.ctrl !== p || c.tapped) continue;
+    const d = def(c);
+    if (isCreature(st, c) && c.sick && !kwOf(st, c).has('haste')) continue;
+    manaAbilities(d, c).forEach((ab, k) => {
+      if (!ab.tap) return;
+      const colors = ab.identity ? cmdCi.slice() : ab.colors.slice();
+      if (!colors.length) colors.push('C');
+      out.push({ iid: a, k, colors, amount: ab.amount || 1, sacrifice: ab.sacrifice, pain: ab.pain && false, painColored: ab.pain, mill: ab.mill, payGeneric: ab.payGeneric, land: isLand(c), name: d.name });
+    });
+  }
+  return out;
+}
+
+// Greedy+backtracking: returns {sources:[{iid,color,sacrifice,pain,mill}], pool:{}} or null.
+export function autoPay(st, p, cost, x = 0, extraGeneric = 0) {
+  const need = { W: cost.W, U: cost.U, B: cost.B, R: cost.R, G: cost.G, C: cost.C, generic: cost.generic + cost.X * x + extraGeneric };
+  const pool = { ...st.players[p].pool }; const usePool = {};
+  for (const k of ['W', 'U', 'B', 'R', 'G', 'C']) { const u = Math.min(pool[k] || 0, need[k]); need[k] -= u; pool[k] = (pool[k] || 0) - u; usePool[k] = (usePool[k] || 0) + u; }
+  for (const k of ['W', 'U', 'B', 'R', 'G', 'C']) { const u = Math.min(pool[k] || 0, need.generic); need.generic -= u; usePool[k] = (usePool[k] || 0) + u; }
+  let srcs = manaSources(st, p).filter(s => !s.payGeneric);
+  // prefer: lands, fewer colors, non-sacrifice, non-pain
+  const score = s => (s.land ? 0 : 10) + (s.sacrifice ? 50 : 0) + (s.mill ? 20 : 0) + s.colors.length + (s.painColored ? 3 : 0);
+  srcs.sort((a, b) => score(a) - score(b));
+  const used = new Set(); const pay = [];
+  const colored = []; for (const k of ['W', 'U', 'B', 'R', 'G', 'C']) for (let i = 0; i < need[k]; i++) colored.push(k);
+  // sort colored needs by scarcity
+  colored.sort((a, b) => srcs.filter(s => s.colors.includes(a)).length - srcs.filter(s => s.colors.includes(b)).length);
+  function bt(i) {
+    if (i === colored.length) return true;
+    const col = colored[i];
+    for (const s of srcs) {
+      if (used.has(s.iid) || !s.colors.includes(col)) continue;
+      used.add(s.iid); pay.push({ iid: s.iid, color: col, amount: s.amount, sacrifice: s.sacrifice, pain: s.painColored && col !== 'C', mill: s.mill });
+      // multi-mana sources can cover additional same-colour needs
+      let extra = s.amount - 1; let j = i + 1; const covered = [];
+      while (extra > 0 && j < colored.length && colored[j] === col) { covered.push(j); extra--; j++; }
+      if (bt(j)) { pay[pay.length - 1].spare = extra; return true; }
+      used.delete(s.iid); pay.pop();
+    }
+    return false;
+  }
+  if (!bt(0)) return null;
+  let g = need.generic;
+  for (const pp of pay) { const sp = pp.spare || 0; const u = Math.min(sp, g); g -= u; }
+  for (const s of srcs) {
+    if (g <= 0) break; if (used.has(s.iid)) continue;
+    used.add(s.iid); const col = s.colors.includes('C') ? 'C' : s.colors[0];
+    pay.push({ iid: s.iid, color: col, amount: s.amount, sacrifice: s.sacrifice, pain: s.painColored && col !== 'C', mill: s.mill }); g -= s.amount;
+  }
+  if (g > 0) return null;
+  return { sources: pay, pool: usePool };
+}
+
+export function spellCost(st, p, c, opts = {}) {
+  const d = def(c); let cost = opts.face != null && d.faces ? d.faces[opts.face].mana_cost : d.cost;
+  if (opts.alt) { const m = (d.text || '').match(new RegExp(opts.alt.replace(/^./, s => s.toUpperCase()) + '\\s*[—-]?\\s*((?:\\{[^}]+\\})+)')); if (m) cost = m[1]; }
+  const pc = parseCost(cost);
+  let extra = 0;
+  if (c.zone === 'command') extra += 2 * (st.players[p].tax[c.iid] || 0);
+  // cost reducers
+  const mine = st.bf.map(a => C(st, a)).filter(e => e.ctrl === p).map(e => def(e).name);
+  const tl = d.type || '';
+  if (mine.includes('Cid, Freeflier Pilot') && /Equipment|Vehicle/.test(tl)) extra -= 1;
+  if (mine.includes('Lyse Hext') && !/Creature/.test(tl)) extra -= 1;
+  if (mine.includes('Alisaie Leveilleur') && (st.spells[p]?.all || 0) === 1) extra -= 2;
+  if (mine.includes('Emet-Selch of the Third Seat') && c.zone === 'graveyard') extra -= 2;
+  if (d.name === 'Cyan, Vengeful Samurai') extra -= st.z[p].graveyard.filter(i => isType(def(C(st, i)), 'Creature')).length;
+  if (d.name === 'Vanquish the Horde') extra -= st.bf.filter(a => isCreature(st, C(st, a))).length;
+  if (d.name === 'Into the Story' && st.players.some((pl, i) => i !== p && st.z[i].graveyard.length >= 7)) extra -= 3;
+  // reduce generic first
+  let generic = pc.generic + extra; if (generic < 0) generic = 0;
+  return { ...pc, generic, tax: c.zone === 'command' ? 2 * (st.players[p].tax[c.iid] || 0) : 0, text: cost };
+}

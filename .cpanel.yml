@@ -1,0 +1,5 @@
+---
+deployment:
+  tasks:
+    - export DEPLOYPATH=/home1/wixufkmy/public_html/website_93f18625/
+    - /bin/cp dist/index.html dist/app.js dist/style.css dist/carddb.json dist/.htaccess $DEPLOYPATH
