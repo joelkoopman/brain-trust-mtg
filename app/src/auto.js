@@ -29,6 +29,7 @@ export function prepareTrigger(st, item, c, extra = {}) {
   item.sc = sc; item.lki = lkiOf(st, c);
   const ctx = baseCtx(st, item);
   if (s.cond && !safe(() => s.cond(ctx), true)) return false; // intervening "if": doesn't trigger
+  if (s.trigIf && !safe(() => s.trigIf(ctx), true)) return false;
   if (s.random && item.mode == null) item.mode = [Math.floor(rand(st) * s.random)];
   if (s.text) item.text = typeof s.text === 'function' ? s.text(ctx) : s.text;
   // a mandatory target that can't be chosen removes the ability
@@ -112,9 +113,11 @@ export function announce(st, a) {
     it.costPaid = true; it.costInfo = a.cost;
   } else if (need.step === 'targets') {
     const groups = need.spec.groups; const chosen = Array.isArray(a.tg) ? a.tg : [];
-    const tg = groups.map((g, i) => {
-      const pickList = (chosen[i] || []).filter(t => g.options.some(o => o.kind === t.kind && o.id === t.id));
-      return pickList.slice(0, g.max);
+    const tg = [];
+    groups.forEach((g, i) => {
+      let pickList = (chosen[i] || []).filter(t => g.options.some(o => o.kind === t.kind && o.id === t.id));
+      if (g.distinct != null) pickList = pickList.filter(t => !(tg[g.distinct] || []).some(x => x.kind === t.kind && x.id === t.id));
+      tg.push(pickList.slice(0, g.max));
     });
     if (!need.spec.optional && groups.some((g, i) => tg[i].length < Math.min(g.min, g.options.length))) return;
     setTargets(st, it, tg);
@@ -131,6 +134,7 @@ function tname(st, t) {
 function hexproofFor(st, c, me) { const k = E.kwOf(st, c); return k.has('shroud') || (c.ctrl !== me && k.has('hexproof')); }
 export function legal(st, it, g) {
   const me = it.ctrl; const out = [];
+  if (g.type === 'union') { const seen = new Set(); for (const sub of g.of) for (const o of legal(st, it, sub)) { const k = o.kind + ':' + o.id; if (!seen.has(k)) { seen.add(k); out.push(o); } } return out; }
   const ctx = baseCtx(st, it);
   const ok = (o, obj) => !g.where || safe(() => g.where(ctx, obj), false);
   const ctrlOk = c => g.ctrl === 'you' ? c.ctrl === me : g.ctrl === 'opp' ? c.ctrl !== me : g.ctrl === 'defender' ? c.ctrl === ctx.data.player : true;
@@ -205,7 +209,7 @@ function runItem(st, it, s, answers) {
   }
   if (it.kind === 'spell') {
     E.log(st, it.ctrl, `${label} resolves`);
-    if (E.spellIsPermanent(st, it)) { const extra = (s.enters && s.enters(ctx)) || {}; E.spellToBattlefield(st, it, extra); if (s.after) s.after(ctx); }
+    if (E.spellIsPermanent(st, it)) { const fn = typeof s === 'function' ? s : s.enters; const extra = (fn && fn(ctx)) || {}; E.spellToBattlefield(st, it, extra); if (s.after) s.after(ctx); }
     else { if (s.run) s.run(ctx); if (E.getCard(st, it.iid)?.zone === 'stack' || st.cards[it.iid]?.zone === 'stack') E.spellAway(st, it); }
     return;
   }
@@ -238,7 +242,7 @@ function baseCtx(st, it) {
     power: c => (c && c.zone === 'battlefield' ? E.pt(st, c)[0] : 0),
     kw: c => E.kwOf(st, c),
     mv: c => E.mvOf(c),
-    counters: c => (c && c.counters) || {},
+    ctrs: c => (c && c.counters) || {},
     countersTotal: c => Object.values((c && c.counters) || {}).reduce((a, b) => a + (b > 0 ? b : 0), 0),
     hasCounters: c => Object.values((c && c.counters) || {}).some(v => v > 0),
     bf: (f = () => true) => st.bf.map(a => C(st, a)).filter(c => c && f(c)),
@@ -310,7 +314,7 @@ function runCtx(st, it, answers) {
       E.putCounters(st, t.iid, { [kind]: r }, me, true); return r;
     },
     chooseCounterKind(c, prompt, who = me) {
-      const kinds = Object.entries(ctx.counters(c)).filter(([, v]) => v > 0).map(([k]) => k);
+      const kinds = Object.entries(ctx.ctrs(c)).filter(([, v]) => v > 0).map(([k]) => k);
       if (kinds.length <= 1) return kinds[0] || null;
       return ctx.pick(prompt || `Which kind of counter on ${ctx.name(c.iid)}?`, kinds.map(k => ({ v: k, label: `${k} (${c.counters[k]})` })), who);
     },

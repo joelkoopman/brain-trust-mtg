@@ -9,9 +9,15 @@ export const COLORS = ['W', 'U', 'B', 'R', 'G'];
 export function def(c) {
   if (!c) return null;
   if (c.faceDown) return FACE_DOWN;
-  if (c.copyOf) return DB.cards[c.copyOf] || DB.tokens[c.copyOf] || FACE_DOWN;
+  if (c.copyOf) { const base = DB.cards[c.copyOf] || DB.tokens[c.copyOf] || FACE_DOWN; return c.copyExcept ? copyExcept(base, c.copyExcept) : base; }
   if (c.token) return DB.tokens[c.token] || CUSTOM[c.token] || FACE_DOWN;
   return DB.cards[c.name] || FACE_DOWN;
+}
+const COPY_CACHE = new Map();
+function copyExcept(base, ex) {
+  const key = base.name + '|' + ex.name; if (COPY_CACHE.has(key)) return COPY_CACHE.get(key);
+  const d = { ...base, name: ex.name, text: (base.text || '') + (ex.text ? '\n' + ex.text : ''), kw: [...new Set([...(base.kw || []), ...(ex.kw || [])])], copiedFrom: base.name };
+  COPY_CACHE.set(key, d); return d;
 }
 const FACE_DOWN = { name: 'Face-down card', type: 'Creature', text: '', power: '2', toughness: '2', kw: [], colors: [] };
 export const CUSTOM = {};
@@ -51,7 +57,7 @@ export function activatedAbilities(d) {
   const out = [];
   for (const raw of lines(d)) {
     const l = raw.replace(/^[A-Z][\w' !—-]* — /, ''); // strip ability words / flavor names
-    const m = l.match(/^((?:\{[^}]+\}|[A-Za-z][^:"]*?)(?:, [^:"]+)*): (.+)$/);
+    const m = l.match(/^((?:(?:\{[^}]+\})+|[A-Za-z][^:"]*?)(?:, [^:"]+)*): (.+)$/);
     if (!m) continue;
     if (/^(Equip|Crew|Ninjutsu|Unearth|Flashback|Blitz|Foretell|Overload|Kicker|Multikicker|Escalate|Mountaincycling|Plainscycling|Basic landcycling)/.test(l) && !/^Equip legendary/.test(l)) {
       out.push({ cost: m[1], effect: m[2], text: l, keyword: l.split(/[ —{]/)[0] });
@@ -85,7 +91,7 @@ export function manaAbilities(d, c) {
     const ab = { tap: /\{T\}/.test(cost), sacrifice: /Sacrifice/.test(cost), pain: /deals 1 damage to you/.test(rest), mill: /Mill a card/.test(cost), payGeneric: 0, colors: [], amount: 1, text: l };
     const pg = cost.match(/\{(\d)\}/); if (pg) ab.payGeneric = +pg[1];
     if (/one mana of any color in your commander/.test(what)) { ab.identity = true; }
-    else if (/one mana of any color|any type that a land you control could produce/.test(what)) { ab.colors = COLORS.slice(); }
+    else if (/one mana of any color|any type that a land you control could produce/.test(what)) { ab.colors = COLORS.slice(); if (/add three mana of that type instead/.test(rest) && c?.counters?.['+1/+1'] > 0) ab.amount = 3; }
     else if (/three mana of any one color/.test(what)) { ab.colors = COLORS.slice(); ab.amount = 3; }
     else if (/for each/.test(what)) {
       const sym = (what.match(/\{([WUBRGC])\}/) || [])[1] || 'C';
@@ -232,7 +238,7 @@ export function sagaChapters(d) {
     const m = l.match(/^((?:I|II|III|IV|V|VI)(?:, (?:I|II|III|IV|V|VI))*) — (.+)$/);
     if (m) for (const r of m[1].split(', ')) { ch[R[r]] = m[2]; max = Math.max(max, R[r]); }
   }
-  const sm = (d.text || '').match(/Sacrifice after (I|II|III|IV|V|VI)/);
+  const sm = (d.text || '').match(/Sacrifice after (VI|IV|V|III|II|I)\b/);
   return { ch, max: sm ? R[sm[1]] : max };
 }
 

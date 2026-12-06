@@ -191,6 +191,7 @@ function enterBattlefield(st, c, opts) {
   if (Object.keys(put).length) notePut(st, c, put, c.ctrl);
   // triggers
   fireCard(st, c, 'etb');
+  if (st.auto) { const hm = (d.text || '').match(/Hideaway (\d)/); if (hm) pushTrigger(st, c, `Hideaway ${hm[1]} — look at the top ${hm[1]} cards of your library, exile one face down, then put the rest on the bottom in a random order.`, 'entered', { ev: 'hideaway' }); }
   const sg = sagaChapters(d); if (sg && c.counters.lore) pushTrigger(st, c, `Chapter ${roman(c.counters.lore)} — ${sg.ch[c.counters.lore] || ''}`, 'Saga', { ev: 'saga' + c.counters.lore });
   const subj = { subject: c.iid, zc: c.zc };
   if (isLand(c)) fireAll(st, 'landfall', e => e.ctrl === c.ctrl, `${shortName(d.name)} entered`, subj);
@@ -306,6 +307,7 @@ function beginTurn(st, p) {
   st.turn.active = p; st.turn.n++; st.turn.step = 'untap';
   st.players.forEach(pl => { pl.landDrops = 0; pl.pool = {}; });
   st.spells = {}; st.drawsThisTurn = {}; st.leftGy = {}; st.lifeLost = {}; st.lifeGained = {}; st.counterPut = {};
+  if (st.attackTax && st.attackTax[p]) { delete st.attackTax[p]; log(st, p, `The attack tax on ${pname(st, p)} ends`, { auto: true }); }
   log(st, p, `— Turn ${st.turn.n}: ${pname(st, p)} —`, { turnStart: true });
   // untap
   for (const a of st.bf) { const c = C(st, a); if (c.ctrl !== p) continue; c.sick = false; if (c.noUntap || !c.tapped) continue; if (c.counters?.stun > 0) { c.counters.stun--; log(st, p, `${shortName(cname(st, a))} stays tapped (stun counter removed)`); continue; } c.tapped = false; }
@@ -380,11 +382,13 @@ function declareAttackers(st, a) {
   const atk = {};
   for (const [iid, def_] of Object.entries(a.attacks || {})) {
     const c = C(st, iid); if (!c || c.zone !== 'battlefield') continue;
+    if (st.auto && c.counters?.vow && c.vowFrom === +def_) { log(st, a.p, `${shortName(cname(st, iid))} can't attack ${pname(st, +def_)} (vow counter)`, { auto: true }); continue; }
     atk[iid] = def_; c.attacking = def_;
     if (!kwOf(st, c).has('vigilance')) c.tapped = true;
   }
   st.combat.attackers = atk; st.combat.declared = true;
   const ids = Object.keys(atk);
+  if (st.auto && st.attackTax) for (const [d, tax] of Object.entries(st.attackTax)) { const n = ids.filter(i => atk[i] === +d).length; if (n) log(st, a.p, `Attacking ${pname(st, +d)} costs {${tax.n}} per creature (${tax.src}): pay {${tax.n * n}} — tap that mana by hand`, { big: true }); }
   if (!ids.length) { log(st, a.p, `${pname(st, a.p)} attacks with nothing`); return; }
   const by = {}; ids.forEach(i => { (by[atk[i]] = by[atk[i]] || []).push(shortName(cname(st, i))); });
   log(st, a.p, `${pname(st, a.p)} attacks: ` + Object.entries(by).map(([d, l]) => `${l.join(', ')} → ${pname(st, +d)}`).join('; '));
@@ -526,7 +530,7 @@ function endGame(st, winner, how) {
 }
 
 // ---------------- stack resolution ----------------
-function resolveTop(st, answers) {
+export function resolveTop(st, answers) {
   const top = st.stack[st.stack.length - 1]; if (!top) return;
   if (st.auto && top.sc) return A.resolveScripted(st, answers || []);
   const it = st.stack.pop();
@@ -640,6 +644,7 @@ export function castSpell(st, a) {
 // ---------------- reducer ----------------
 export function apply(st, a) {
   st.seq++;
+  st.actSeed = (a.seed != null ? a.seed : Math.imul(st.seq, 2654435761)) >>> 0; st.randN = 0;
   const p = a.p;
   st.lastActor = p;
   try {
