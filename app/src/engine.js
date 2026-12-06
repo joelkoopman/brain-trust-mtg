@@ -109,7 +109,7 @@ export function move(st, iid, to, opts = {}) {
     log(st, c.owner, `${cname(st, iid)} goes to the command zone instead`, { auto: true });
     to = 'command';
   }
-  if (from === 'battlefield' && to !== 'battlefield') leaveBattlefield(st, c, asked);
+  if (from === 'battlefield' && to !== 'battlefield') leaveBattlefield(st, c, st.auto ? asked : to);
   removeFrom(st, c);
   if (c.token && from === 'battlefield' && to !== 'battlefield') { delete st.cards[iid]; return; }
   if (c.token && to !== 'battlefield' && to !== 'stack') { delete st.cards[iid]; return; }
@@ -148,7 +148,7 @@ function leaveBattlefield(st, c, to) {
     if (st.auto && c.returnOnDeath === st.turn.n) pushTrigger(st, c, 'When that creature dies this turn, return that card to its owner\'s hand.', 'Together Forever', { sc: { card: 'Together Forever', key: 'delayed' }, data: subj });
   }
   if (hadAny) for (const a of st.bf) { const e = C(st, a); if (e && e.iid !== c.iid && e.ctrl === c.ctrl) for (const tr of triggers(def(e))) if (tr.ev === 'yourPermLeaves' && /had counters|Resourceful/.test(tr.text + def(e).name)) pushTrigger(st, e, tr, `${shortName(cname(st, c.iid))} left with counters: ${fmtCounters(c.counters)}`, { data: subj }); }
-  if (to === 'graveyard') for (const a of st.bf) { const e = C(st, a); if (e && e.iid !== c.iid && e.ctrl === c.ctrl) for (const tr of triggers(def(e))) if (tr.ev === 'yourPermLeaves' && /put into a graveyard/.test(tr.text)) { if (/if it had one or more counters/.test(tr.text) && !hadAny) continue; pushTrigger(st, e, tr, `${shortName(cname(st, c.iid))} went to the graveyard`, { data: subj }); } }
+  if (to === 'graveyard' && (st.auto || !c.token)) for (const a of st.bf) { const e = C(st, a); if (e && e.iid !== c.iid && e.ctrl === c.ctrl) for (const tr of triggers(def(e))) if (tr.ev === 'yourPermLeaves' && /put into a graveyard/.test(tr.text)) { if (st.auto && /if it had one or more counters/.test(tr.text) && !hadAny) continue; pushTrigger(st, e, tr, `${shortName(cname(st, c.iid))} went to the graveyard`, { data: subj }); } }
   // detach things attached to it
   for (const a of st.bf) { const e = C(st, a); if (e && e.attachedTo === c.iid) e.attachedTo = null; }
   c.attachedTo = null; c.tapped = false; c.counters = {}; c.damage = 0; c.dt = false; c.eot = []; c.mods = []; c.base = null; c.animated = false; c.attacking = null; c.blocking = null; c.eotBase = null; c.preventToCounters = false; c.monstrous = false;
@@ -188,7 +188,7 @@ function enterBattlefield(st, c, opts) {
   c.xPaid = opts.x || 0;
   if (opts.quiet) return;
   const put = Object.fromEntries(Object.entries(add).filter(([k, v]) => v > 0 && k !== 'lore'));
-  if (Object.keys(put).length) notePut(st, c, put, c.ctrl);
+  if (st.auto && Object.keys(put).length) notePut(st, c, put, c.ctrl);
   // triggers
   fireCard(st, c, 'etb');
   if (st.auto) { const hm = (d.text || '').match(/Hideaway (\d)/); if (hm) pushTrigger(st, c, `Hideaway ${hm[1]} — look at the top ${hm[1]} cards of your library, exile one face down, then put the rest on the bottom in a random order.`, 'entered', { ev: 'hideaway' }); }
@@ -202,7 +202,7 @@ function enterBattlefield(st, c, opts) {
       if (tr.ev === 'oppCreatureEnters' && e.ctrl !== c.ctrl) pushTrigger(st, e, tr, `${shortName(cname(st, c.iid))} entered`, { data: subj });
     }
       // evolve
-      if (e.iid !== c.iid && e.ctrl === c.ctrl && isCreature(st, e) && kwOf(st, e).has('evolve')) { const [ep, et] = pt(st, e); if (cp > ep || ct > et) pushTrigger(st, e, 'Evolve — put a +1/+1 counter on this creature (a bigger creature entered).', `${shortName(cname(st, c.iid))} entered`, { ev: 'evolve', data: subj }); }
+      if (st.auto && e.iid !== c.iid && e.ctrl === c.ctrl && isCreature(st, e) && kwOf(st, e).has('evolve')) { const [ep, et] = pt(st, e); if (cp > ep || ct > et) pushTrigger(st, e, 'Evolve — put a +1/+1 counter on this creature (a bigger creature entered).', `${shortName(cname(st, c.iid))} entered`, { ev: 'evolve', data: subj }); }
     }
   }
   if (/Equipment/.test(d.type || '')) fireAll(st, 'equipmentEnters', e => e.ctrl === c.ctrl, `${shortName(d.name)} entered`);
@@ -417,7 +417,8 @@ export function defenders(st) { return st.combat ? [...new Set(Object.values(st.
 export function dealDamageToCreature(st, src, tgt, n, events) {
   if (n <= 0) return 0;
   if (tgt.counters?.shield) { tgt.counters.shield--; log(st, tgt.ctrl, `${shortName(cname(st, tgt.iid))}'s shield counter prevents the damage`); return 0; }
-  if (tgt.preventToCounters === st.turn.n) { log(st, tgt.ctrl, `Damage to ${shortName(cname(st, tgt.iid))} becomes +1/+1 counters`, { auto: true }); putCounters(st, tgt.iid, { '+1/+1': n }, tgt.ctrl); return 0; }
+  if (tgt.preventToCounters && !st.auto) { tgt.counters['+1/+1'] = (tgt.counters['+1/+1'] || 0) + n; return 0; }
+  if (tgt.preventToCounters === true || tgt.preventToCounters === st.turn.n) { log(st, tgt.ctrl, `Damage to ${shortName(cname(st, tgt.iid))} becomes +1/+1 counters`, { auto: true }); putCounters(st, tgt.iid, { '+1/+1': n }, tgt.ctrl); return 0; }
   tgt.damage += n; if (kwOf(st, src).has('deathtouch')) tgt.dt = true;
   return n;
 }
@@ -682,6 +683,7 @@ export function apply(st, a) {
         break;
       }
       case 'announce': A.announce(st, a); break;
+      case 'manual': { const it = st.stack.find(x => x.id === a.id); if (it) { it.sc = null; it.manual = true; if (st.decision && st.decision.id === a.id) st.decision = null; log(st, p, `${pname(st, p)}: ${shortName(it.label || it.src)} will be done by hand`); } break; }
       case 'choose': A.choose(st, a); break;
       case 'forceResolve': if (st.stack.length && !st.decision && !A.pendingAnnounce(st)) { log(st, p, `${pname(st, p)} resolves the top of the stack`); resolveTop(st); } break;
       case 'removeStack': { const i = st.stack.findIndex(s => s.id === a.id); if (i >= 0) { const [it] = st.stack.splice(i, 1); st.passes = {}; if (it.kind === 'spell') { const c = C(st, it.iid); c.zone = 'stack'; move(st, it.iid, a.to || 'graveyard'); log(st, p, `${shortName(it.label || it.src)} is countered`); } else log(st, p, `${pname(st, p)} removes ${it.src ? shortName(it.src) + "'s " : ''}${it.kind} from the stack`); } break; }
@@ -698,7 +700,7 @@ export function apply(st, a) {
         const d0 = def(c); const lki = { counters: { ...(c.counters || {}) }, pt: isCreature(st, c) ? pt(st, c) : null, zc: c.zc };
         if (a.tap) c.tapped = true;
         if (a.removeCounter) { c.counters[a.removeCounter] = Math.max(0, (c.counters[a.removeCounter] || 0) - 1); }
-        if (a.sacrifice) { move(st, a.iid, 'graveyard'); if (d0.name === 'Clue') for (const b of st.bf) { const e = C(st, b); if (e.ctrl === p) for (const tr of triggers(def(e))) if (tr.ev === 'sacClue') pushTrigger(st, e, tr, 'you sacrificed a Clue'); } }
+        if (a.sacrifice) { move(st, a.iid, 'graveyard'); if (st.auto && d0.name === 'Clue') for (const b of st.bf) { const e = C(st, b); if (e.ctrl === p) for (const tr of triggers(def(e))) if (tr.ev === 'sacClue') pushTrigger(st, e, tr, 'you sacrificed a Clue'); } }
         if (a.crewWith) { a.crewWith.forEach(i => { const x = C(st, i); if (x) x.tapped = true; }); c.animated = 'eot'; log(st, p, `${pname(st, p)} crews ${shortName(def(c).name)}`); break; }
         const abItem = { id: 'ab' + st.seq, kind: 'ability', iid: a.iid, src: d0.name, img: d0.img, ctrl: p, text: a.text, equip: a.equip, target: a.target, lki };
         if (st.auto && !a.equip) A.prepareActivated(st, abItem, c, a);
@@ -743,13 +745,28 @@ export function apply(st, a) {
       case 'tap': for (const i of a.iids) { const c = C(st, i); if (c) c.tapped = a.v; } log(st, p, `${pname(st, p)} ${a.v ? 'taps' : 'untaps'} ${a.iids.map(i => shortName(cname(st, i))).join(', ')}`, { quiet: true }); break;
       case 'counter': {
         const c = C(st, a.iid); if (!c) break;
+        if (!st.auto) { // version 1 behaviour, kept exactly so existing games replay the same
+          let n = a.delta;
+          if (n > 0 && a.kind === '+1/+1' && isCreature(st, c)) { n += hasHardenedScales(st, c.ctrl); st.counterPut = st.counterPut || {}; st.counterPut[p] = true;
+            for (const b of st.bf) { const e = C(st, b); if (e.ctrl === p) for (const tr of triggers(def(e))) if (tr.ev === 'counters' && (e.iid === c.iid || /Whenever you put/.test(tr.text))) { if (/creature you don't control/.test(tr.text) && c.ctrl === p) continue; pushTrigger(st, e, tr, `counter on ${shortName(cname(st, c.iid))}`); } } }
+          c.counters[a.kind] = Math.max(0, (c.counters[a.kind] || 0) + n);
+          log(st, p, `${shortName(cname(st, a.iid))}: ${n > 0 ? '+' : ''}${n} ${a.kind} (now ${c.counters[a.kind]})`);
+          break;
+        }
         if (a.delta > 0 && c.zone === 'battlefield') { const added = putCounters(st, a.iid, { [a.kind]: a.delta }, p, true); log(st, p, `${shortName(cname(st, a.iid))}: +${added[a.kind] || 0} ${a.kind} (now ${c.counters[a.kind] || 0})`); break; }
         c.counters[a.kind] = Math.max(0, (c.counters[a.kind] || 0) + a.delta);
         log(st, p, `${shortName(cname(st, a.iid))}: ${a.delta > 0 ? '+' : ''}${a.delta} ${a.kind} (now ${c.counters[a.kind]})`);
         break;
       }
-      case 'moveCounter': { const f = C(st, a.from), t = C(st, a.to); if (!f || !t || !(f.counters[a.kind] > 0)) break; f.counters[a.kind]--; log(st, p, `Moves a ${a.kind} counter from ${shortName(cname(st, a.from))} to ${shortName(cname(st, a.to))}`); putCounters(st, a.to, { [a.kind]: 1 }, p, true); break; }
-      case 'proliferate': { proliferate(st, p, a.iids || [], a.players || []); break; }
+      case 'moveCounter': { const f = C(st, a.from), t = C(st, a.to); if (!f || !t || !(f.counters[a.kind] > 0)) break; f.counters[a.kind]--; log(st, p, `Moves a ${a.kind} counter from ${shortName(cname(st, a.from))} to ${shortName(cname(st, a.to))}`); if (st.auto) putCounters(st, a.to, { [a.kind]: 1 }, p, true); else t.counters[a.kind] = (t.counters[a.kind] || 0) + 1; break; }
+      case 'proliferate': {
+        if (!st.auto) {
+          for (const i of a.iids || []) { const c = C(st, i); if (!c) continue; for (const k of Object.keys(c.counters)) if (c.counters[k] > 0) c.counters[k] += (k === '+1/+1' && isCreature(st, c) ? 1 + hasHardenedScales(st, c.ctrl) : 1); }
+          for (const pi of a.players || []) { if (st.players[pi].poison > 0) st.players[pi].poison++; }
+          log(st, p, `${pname(st, p)} proliferates: ${(a.iids || []).map(i => shortName(cname(st, i))).join(', ') || 'nothing'}`); break;
+        }
+        proliferate(st, p, a.iids || [], a.players || []); break;
+      }
       case 'life': {
         const t = a.target; if (a.delta < 0) lifeLoss(st, t, -a.delta); else gainLife(st, t, a.delta);
         if (a.cmdSrc && a.delta < 0) st.players[t].cmdDmg[a.cmdSrc] = (st.players[t].cmdDmg[a.cmdSrc] || 0) - a.delta;

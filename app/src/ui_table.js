@@ -8,6 +8,8 @@ import * as E from './engine.js';
 import { net } from './net.js';
 import { ResolveHelper } from './ui_helper.js';
 import { JudgePanel } from './ui_judge.js';
+import { DecisionPanel, decisionClick, isLegalTarget, isChosenTarget, autoTag } from './ui_auto.js';
+import * as A from './auto.js';
 
 let G = null;
 const send = a => G.send(a);
@@ -34,6 +36,7 @@ export function GameView({ g, onLeave }) {
       <${StackPanel} st=${st} me=${me} />
       <${CombatBar} st=${st} me=${me} />
       <${ResolveHelper} st=${st} me=${me} />
+      <${DecisionPanel} g=${g} st=${st} me=${me} />
       <${ArrowLayer} st=${st} />
     </div>
     ${me >= 0 ? html`<${Hand} st=${st} me=${me} />` : html`<div class="hand spectator">Spectating</div>`}
@@ -134,7 +137,7 @@ function TopBar({ st, me, meta, onLeave }) {
   return html`<header class="topbar">
     <div class="tb-left">
       <button class="iconbtn" title="Back to lobby" onClick=${onLeave}>‹</button>
-      <div class="turninfo"><small>${meta?.name || ''}</small><b>Turn ${st.turn.n || '–'} · <span style=${{ color: SEAT_COLORS[active] }}>${mine ? 'Your turn' : (st.players[active]?.name || '') + "'s turn"}</span></b></div>
+      <div class="turninfo"><small>${meta?.name || ''}${st.auto ? html` <span class="tag auto" title="Card automation is on for this table (version 2 test)">auto</span>` : ''}</small><b>Turn ${st.turn.n || '–'} · <span style=${{ color: SEAT_COLORS[active] }}>${mine ? 'Your turn' : (st.players[active]?.name || '') + "'s turn"}</span></b></div>
     </div>
     <nav class="phases">${PHASE_GROUPS.map(([lbl, steps]) => html`<div class=${'pg' + (steps.includes(step) ? ' cur' : '')}>
       <span class="pg-l">${lbl}</span><div class="pg-steps">${steps.map(s => html`<button class=${'step' + (s === step ? ' on' : '') + (E.STEPS.indexOf(s) < E.STEPS.indexOf(step) ? ' past' : '')} disabled=${!mine || E.STEPS.indexOf(s) <= E.STEPS.indexOf(step)} onClick=${() => jump(s)} title=${E.STEP_LABEL[s]}>${E.STEP_LABEL[s]}</button>`)}</div></div>`)}</nav>
@@ -156,6 +159,8 @@ function MainButton({ st, me }) {
   const mine = st.turn.active === me; const step = st.turn.step;
   const holds = Object.keys(st.holds || {}).map(Number).filter(i => !st.players[i]?.lost);
   if (st.stack.length) {
+    const dec = A.currentDecision(st);
+    if (dec) return html`<div class="waiting">${dec.who === me ? 'Your choice — see the panel' : `${st.players[dec.who]?.name} is choosing…`}</div>`;
     const waiting = E.alive(st).filter(i => !st.passes[i]).map(i => st.players[i].name);
     if (!st.passes[me]) return html`<button class="btn big primary pulse" onClick=${() => send({ t: 'pass' })} title="Space">Continue</button>`;
     return html`<div class="waiting">Waiting on ${waiting.join(', ')}</div>`;
@@ -197,11 +202,11 @@ function Seat({ st, i, me, compact }) {
   const others = free.filter(c => !E.isCreature(st, c) && !E.isLand(c));
   const inCombat = ['attackers', 'blockers', 'damage'].includes(st.turn.step);
   const size = compact ? 's' : 'm';
-  const plateClick = e => { if (pickClick('player', i)) return; openMenu(e, p.name, plateMenu(st, i, me)); };
+  const plateClick = e => { if (decisionClick('player', i)) return; if (pickClick('player', i)) return; openMenu(e, p.name, plateMenu(st, i, me)); };
   const isActive = st.turn.active === i;
   const pinged = Object.values(ui.get().pings || {}).some(x => x.player === i && Date.now() - x.ts < 6000);
   return html`<section class=${'seat' + (compact ? ' compact' : ' me') + (isActive ? ' active' : '') + (p.lost ? ' out' : '')} style=${{ '--accent': accent, '--seat': SEAT_COLORS[i] }}>
-    <div class=${'plate' + (isPicked('player', i) ? ' picked' : '') + (pinged ? ' pinged' : '')} data-seat=${i} onClick=${plateClick}>
+    <div class=${'plate' + (isPicked('player', i) || isChosenTarget('player', i) ? ' picked' : '') + (isLegalTarget('player', i) ? ' legal-tgt' : '') + (pinged ? ' pinged' : '')} data-seat=${i} onClick=${plateClick}>
       <div class="pl-name"><i class="dot" style=${{ background: SEAT_COLORS[i] }}></i>${p.name}${p.monarch ? html`<span class="crown" title="Monarch">♛</span>` : ''}${isActive ? html`<span class="turnflag">turn</span>` : ''}</div>
       <div class="pl-deck">${p.deck} · ${shortName(p.commander)}</div>
       <div class="pl-life" onClick=${e => { e.stopPropagation(); if (pickClick('player', i)) return; openDialog('life', { target: i }); }}><b>${p.life}</b><small>life</small></div>
@@ -251,8 +256,8 @@ function Row({ cards, st, me, hosts, size, cls, group }) {
     const label = c.attacking != null ? '→ ' + st.players[c.attacking]?.name : c.blocking && st.cards[c.blocking] ? 'blocks ' + shortName(def(st.cards[c.blocking]).name) : pendingLabel(st, c, me);
     const dp = mineRow ? dragProps(okey, cards.map(x => x.iid), c.iid, ids) : {};
     return html`<div class=${'host' + (att.length ? ' has-att' : '') + (ui.get().dropOver === c.iid ? ' drop-over' : '')} style=${{ '--att': att.length }} key=${c.iid} ...${dp}>
-      ${att.map((a, k) => html`<div class="att" style=${{ '--k': k }}><${Card} st=${st} c=${a} size=${size} onClick=${(e, x) => onCardClick(e, x, st, me)} extraClass=${isPicked('card', a.iid) ? 'picked' : ''} /></div>`)}
-      <${Card} st=${st} c=${c} size=${size} group=${n} label=${label} onClick=${(e, x) => onCardClick(e, x, st, me, ids)} extraClass=${[isPicked('card', c.iid) && 'picked', isAttackPick(c) && 'atk-pick', isBlockPick(c) && 'blk-pick', ui.get().pendingBlocker === c.iid && 'blk-pending', c.ctrl === me && canActivate(st, me, c) && 'can-act'].filter(Boolean).join(' ')} />
+      ${att.map((a, k) => html`<div class="att" style=${{ '--k': k }}><${Card} st=${st} c=${a} size=${size} onClick=${(e, x) => onCardClick(e, x, st, me)} extraClass=${[(isPicked('card', a.iid) || isChosenTarget('card', a.iid)) && 'picked', isLegalTarget('card', a.iid) && 'legal-tgt'].filter(Boolean).join(' ')} /></div>`)}
+      <${Card} st=${st} c=${c} size=${size} group=${n} label=${label} onClick=${(e, x) => onCardClick(e, x, st, me, ids)} extraClass=${[(isPicked('card', c.iid) || isChosenTarget('card', c.iid)) && 'picked', isLegalTarget('card', c.iid) && 'legal-tgt', isAttackPick(c) && 'atk-pick', isBlockPick(c) && 'blk-pick', ui.get().pendingBlocker === c.iid && 'blk-pending', c.ctrl === me && canActivate(st, me, c) && 'can-act'].filter(Boolean).join(' ')} />
     </div>`;
   })}</div>`;
 }
@@ -266,6 +271,7 @@ function pendingLabel(st, c, me) {
 
 // ---------------------------------------------------------------- card clicks & menus
 function onCardClick(e, c, st, me, groupIds) {
+  if (decisionClick('card', c.iid)) return;
   if (pickClick('card', c.iid)) return;
   const u = ui.get();
   // attack declaration
@@ -289,6 +295,7 @@ function onCardClick(e, c, st, me, groupIds) {
     }
     if (st.combat.attackers[c.iid] === me && u.pendingBlocker) {
       const b = st.cards[u.pendingBlocker]; const k = E.kwOf(st, c);
+      if (st.auto) { const prob = A.blockProblem(st, b, c); if (prob) return toast(prob + ` — ${shortName(def(b).name)} can't block it.`); }
       if (k.has('flying') && !E.kwOf(st, b).has('flying') && !E.kwOf(st, b).has('reach')) toast(`${shortName(def(c).name)} has flying — ${shortName(def(b).name)} needs flying or reach to block it.`);
       blk[u.pendingBlocker] = c.iid; ui.set({ block: blk, pendingBlocker: null }); return;
     }
@@ -432,7 +439,8 @@ function StackPanel({ st, me }) {
   const u = useStore(ui);
   const [collapsed, setCollapsed] = useState(false);
   if (!st.stack.length) return null;
-  const centered = u.stackCenter !== false;
+  const dec = A.currentDecision(st);
+  const centered = u.stackCenter !== false && !(dec && dec.who === me); // step aside while you're choosing
   const items = st.stack.slice().reverse();
   const al = E.alive(st);
   const setMode = v => { try { localStorage.setItem('bt-stack-center', v ? '1' : '0'); } catch (e) { } ui.set({ stackCenter: v }); };
@@ -441,6 +449,7 @@ function StackPanel({ st, me }) {
     it.kind === 'spell' ? { label: "Return it to owner's hand", onClick: () => send({ t: 'removeStack', id: it.id, to: 'hand' }) } : null,
     it.kind === 'spell' ? { label: 'Exile it', onClick: () => send({ t: 'removeStack', id: it.id, to: 'exile' }) } : null,
     { label: 'Resolve the top item now (skip waiting)', onClick: () => send({ t: 'forceResolve' }) },
+    st.auto && it.sc ? { label: 'Do this one by hand (stop the automation)', hint: 'Use this if the site is getting it wrong or someone is stuck choosing', onClick: () => send({ t: 'manual', id: it.id }) } : null,
   ]);
   const tname = t => t.kind === 'player' ? st.players[t.id]?.name : shortName(def(st.cards[t.id] || { name: '?' })?.name || '?');
   const kindLabel = it => it.kind === 'spell' ? 'spell' : it.kind === 'trigger' ? 'triggered ability' : 'activated ability';
@@ -450,7 +459,7 @@ function StackPanel({ st, me }) {
     return html`<div class=${'st-item' + (k === 0 ? ' top' : '')} key=${it.id} onContextMenu=${e => { e.preventDefault(); itemMenu(e, it); }}>
       <div class="st-art" onMouseEnter=${zoom} onMouseLeave=${() => unhover()}>${it.img ? html`<img src=${it.img} alt="" />` : html`<div class="cardback"><span>♛</span></div>`}</div>
       <div class="st-body">
-        <div class="st-kind"><span style=${{ color: SEAT_COLORS[it.ctrl] }}>${st.players[it.ctrl]?.name}</span> · ${kindLabel(it)}${k === 0 ? html` <b class="st-next">resolves next</b>` : ''}</div>
+        <div class="st-kind"><span style=${{ color: SEAT_COLORS[it.ctrl] }}>${st.players[it.ctrl]?.name}</span> · ${kindLabel(it)}${k === 0 ? html` <b class="st-next">resolves next</b>` : ''} ${autoTag(st, it)}</div>
         <div class="st-name">${it.label || it.src}${it.x != null ? ` (X=${it.x})` : ''}</div>
         ${it.why ? html`<div class="st-why">${it.why}</div>` : ''}
         <div class="st-text">${richText(it.text)}</div>
@@ -466,7 +475,7 @@ function StackPanel({ st, me }) {
     ${!collapsed ? html`<div class="stack-list">${items.map(Item)}</div>` : ''}
     <div class="stack-foot">
       <div class="passes">${al.map(i => html`<span class=${'pass' + (st.passes[i] ? ' ok' : '')} style=${{ '--seat': SEAT_COLORS[i] }}>${st.passes[i] ? '✓ ' : '… '}${st.players[i].name}</span>`)}</div>
-      ${!st.passes[me] && me >= 0 ? html`<button class="btn primary pulse" onClick=${() => send({ t: 'pass' })}>Continue</button>` : html`<span class="hint">Waiting on the others</span>`}
+      ${dec ? html`<span class="hint">Waiting for ${st.players[dec.who]?.name} to choose…</span>` : !st.passes[me] && me >= 0 ? html`<button class="btn primary pulse" onClick=${() => send({ t: 'pass' })}>Continue</button>` : html`<span class="hint">Waiting on the others</span>`}
     </div>
   </aside>`;
 }

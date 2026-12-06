@@ -90,7 +90,7 @@ function Seating({ g, meta, user }) {
   const start = async () => {
     const list = Object.keys(seats).sort().map(k => seats[k]).filter(Boolean);
     const first = rand32() % list.length;
-    await g.send({ t: 'setup', p: 0, seats: list.map(s => ({ uid: s.uid, name: s.name, deck: s.deck, commander: s.commander })), seed: rand32(), first });
+    await g.send({ t: 'setup', p: 0, seats: list.map(s => ({ uid: s.uid, name: s.name, deck: s.deck, commander: s.commander })), seed: rand32(), first, auto: !!meta.auto });
     await net.setMeta(g.id, { status: 'playing', startedAt: Date.now(), players: list.map(s => s.name).join(', ') });
   };
   return html`<main class="seating">
@@ -108,6 +108,7 @@ function Seating({ g, meta, user }) {
             : html`<div>${s.deck}</div><div class="hint">${s.commander}</div>`}
           </div>` : html`<button class="btn" disabled=${!local && mine.length > 0} onClick=${() => sit(i)}>Sit here</button>`}
       </div>`; })}</div>
+    <label class="auto-toggle"><input type="checkbox" checked=${!!meta.auto} onChange=${e => net.setMeta(g.id, { auto: e.target.checked })} /> <span><b>Automate cards (testing)</b> — the site does what cards say and asks you for choices. Done so far: Counter Blitz. Other decks' cards stay by hand. Everything can still be done or fixed by hand.</span></label>
     <div class="actions center"><button class="btn big primary" disabled=${taken.length < 2} onClick=${start}>Shuffle up & deal (${taken.length} players)</button></div>
     <p class="hint center">Turn order: whoever is picked at random goes first, then clockwise by seat.</p>
   </main>`;

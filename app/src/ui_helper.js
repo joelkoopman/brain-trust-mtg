@@ -1,5 +1,6 @@
 // Resolve helper: after your spell/ability resolves, read its text and offer one-click effects.
 import { useState } from 'preact/hooks';
+import { cardIsScripted } from './auto.js';
 import { html, pick, openDialog, richText, SEAT_COLORS } from './ui_parts.js';
 import { def, DB, shortName, isType } from './cards.js';
 import * as E from './engine.js';
@@ -90,7 +91,7 @@ export function ResolveHelper({ st, me }) {
   const [dismissed, setDismissed] = useState({});
   const [done, setDone] = useState({});
   if (me < 0) return null;
-  const items = (st.resolved || []).filter(r => r.ctrl === me && !dismissed[r.seq] && st.seq - r.seq < 40).slice(-3).reverse();
+  const items = (st.resolved || []).filter(r => r.ctrl === me && !r.auto && !(st.auto && cardIsScripted(r.src)) && !dismissed[r.seq] && st.seq - r.seq < 40).slice(-3).reverse();
   const withSug = items.map(r => ({ r, sug: suggestions(st, r, me) })).filter(x => x.sug.length);
   if (!withSug.length) return null;
   return html`<div class="helper">${withSug.map(({ r, sug }) => html`<div class="hp-item">
