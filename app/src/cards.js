@@ -15,8 +15,9 @@ export function def(c) {
 }
 const COPY_CACHE = new Map();
 function copyExcept(base, ex) {
-  const key = base.name + '|' + ex.name; if (COPY_CACHE.has(key)) return COPY_CACHE.get(key);
-  const d = { ...base, name: ex.name, text: (base.text || '') + (ex.text ? '\n' + ex.text : ''), kw: [...new Set([...(base.kw || []), ...(ex.kw || [])])], copiedFrom: base.name };
+  const key = base.name + '|' + ex.name + '|' + (ex.type || ''); if (COPY_CACHE.has(key)) return COPY_CACHE.get(key);
+  const d = { ...base, name: ex.name || base.name, text: (base.text || '') + (ex.text ? '\n' + ex.text : ''), kw: [...new Set([...(base.kw || []), ...(ex.kw || [])])], copiedFrom: base.name };
+  if (ex.type) d.type = ex.type;
   COPY_CACHE.set(key, d); return d;
 }
 const FACE_DOWN = { name: 'Face-down card', type: 'Creature', text: '', power: '2', toughness: '2', kw: [], colors: [] };
@@ -235,6 +236,7 @@ export function triggers(d) {
     if (/^Whenever you play a land from exile or cast a spell from exile/.test(l)) add2('fromExile', raw);
     if (/^Whenever one or more creatures an opponent controls attack you and aren't blocked/.test(l)) add2('unblockedVsYou', raw);
     if (/^Whenever you attack with one or more Birds/.test(l)) add2('attackBirds', raw);
+    if (/^Whenever this creature or another creature enters from your graveyard/.test(l)) add2('fromGyEnters', raw);
     if (/^Whenever a permanent you control leaves the battlefield|^Whenever another permanent you control is put into a graveyard/.test(l)) add('yourPermLeaves', raw);
   }
   trigCache.set(d.name + d.text?.length, out);

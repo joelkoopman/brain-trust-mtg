@@ -86,6 +86,7 @@ function autoAnnounce(st, it) {
   for (let g = 0; g < 4; g++) {
     const need = announceNeed(st, it); if (!need) return;
     if (need.step === 'targets') {
+      const sc0 = getScript(it); if (sc0 && sc0.optional && need.spec.groups.some(gr => gr.options.length)) return; // "you may": let the player decide
       const forced = need.spec.groups.every(gr => gr.options.length === 0 ? gr.min === 0 || true : gr.min > 0 && gr.options.length <= gr.min && gr.min === gr.max);
       if (!forced || need.spec.groups.some(gr => gr.distinct != null)) return;
       if (need.spec.groups.every(gr => gr.options.length === 0) && need.spec.groups.some(gr => gr.min > 0) && it.kind !== 'spell') return;
@@ -254,6 +255,10 @@ function baseCtx(st, it) {
     library: p => st.z[p ?? it.ctrl].library.slice(),
     graveyard: p => st.z[p ?? it.ctrl].graveyard.slice(),
     pname: p => E.pname(st, p),
+    // paying special costs while announcing
+    sacrificeCost: iid => { E.log(st, it.ctrl, `${E.pname(st, it.ctrl)} sacrifices ${shortName(E.cname(st, iid))}`, { auto: true }); E.move(st, iid, 'graveyard'); },
+    discardCost: iid => { E.log(st, it.ctrl, `${E.pname(st, it.ctrl)} discards ${shortName(E.cname(st, iid))}`, { auto: true }); E.move(st, iid, 'graveyard'); },
+    exileCost: iid => { E.log(st, it.ctrl, `${E.pname(st, it.ctrl)} exiles ${shortName(E.cname(st, iid))}`, { auto: true }); E.move(st, iid, 'exile'); },
   };
   return ctx;
 }
@@ -395,7 +400,8 @@ function runCtx(st, it, answers) {
     castFree(iid) { E.castSpell(st, { p: me, iid, free: true, sfx: 'f' + it.id }); },
     // a copy of a card, cast as a spell (it stops existing when it leaves the stack)
     castCopy(name) { const iid = E.newCardPublic(st, { name, owner: me, ctrl: me, zone: 'exile', token: 'copy', copyOf: name }); st.z[me].exile.push(iid); E.castSpell(st, { p: me, iid, free: true, sfx: 'c' + it.id }); },
-    copyToken(name, n = 1, ctrl = me) { const made = []; for (let k = 0; k < n; k++) { const iid = E.newCardPublic(st, { name, owner: ctrl, ctrl, zone: 'none', token: 'copy', copyOf: name }); E.move(st, iid, 'battlefield', { ctrl }); made.push(iid); } if (made.length) L(`${E.pname(st, ctrl)} creates ${n > 1 ? n + ' tokens that are copies' : 'a token copy'} of ${shortName(name)}`); return made; },
+    copyToken(name, n = 1, ctrl = me, except) { const made = []; for (let k = 0; k < n; k++) { const iid = E.newCardPublic(st, { name, owner: ctrl, ctrl, zone: 'none', token: 'copy', copyOf: name, copyExcept: except || null }); E.move(st, iid, 'battlefield', { ctrl, copyExcept: except || null }); made.push(iid); } if (made.length) L(`${E.pname(st, ctrl)} creates ${n > 1 ? n + ' tokens that are copies' : 'a token copy'} of ${shortName(name)}`); return made; },
+    becomeMonarch(p = me) { E.setMonarch(st, p); L(`${E.pname(st, p)} becomes the monarch`, p); },
     gainControl(c, p) { const x = C(st, c?.iid ?? c); if (!x) return; x.ctrl = p; x.sick = true; if (x.attachedTo && /Equipment/.test(def(x).type || '')) x.attachedTo = null; L(`${E.pname(st, p)} gains control of ${shortName(E.cname(st, x.iid))}`); },
     reflexive(key, data = {}, text) { const c = C(st, it.iid) || { iid: it.iid, ctrl: me, owner: me, name: it.src }; E.pushTrigger(st, c, text || 'When you do…', shortName(it.src), { sc: { card: it.sc.card, key }, data: { ...ctx.data, ...data }, ctrl: me }); },
     delayed(c, key, data = {}, text, why) { const x = C(st, c?.iid ?? c) || { iid: c, ctrl: me, owner: me }; E.pushTrigger(st, x, text || 'Delayed trigger', why || shortName(it.src), { sc: { card: it.sc.card, key }, data, ctrl: me }); },
@@ -440,5 +446,7 @@ export function blockProblem(st, blocker, attacker) {
   if (ka.has('islandwalk') && st.bf.some(a => { const e = E.getCard(st, a); return e.ctrl === blocker.ctrl && /Island/.test(def(e).type || ''); })) return `${shortName(def(attacker).name)} has islandwalk`;
   if (/can't block/i.test(def(blocker).text || '') && !/can't block (?:creatures|this turn)/.test(def(blocker).text || '')) return `${shortName(def(blocker).name)} can't block`;
   if (st.bf.some(x => { const e = E.getCard(st, x); return e && e.attachedTo === blocker.iid && /can't attack or block/.test(def(e).text || ''); })) return `${shortName(def(blocker).name)} can't block (Observed Stasis)`;
+  if (/can't be blocked by creatures with greater power/.test(def(attacker).text || '') && E.pt(st, blocker)[0] > E.pt(st, attacker)[0]) return `${shortName(def(attacker).name)} can't be blocked by creatures with greater power`;
+  if (ka.has('intimidate') && !isType(def(blocker), 'Artifact') && !(def(blocker).colors || []).some(x => (def(attacker).colors || []).includes(x))) return `${shortName(def(attacker).name)} has intimidate`;
   return null;
 }
