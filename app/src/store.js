@@ -12,7 +12,7 @@ export function createStore(init) {
     sub(f) { subs.add(f); return () => subs.delete(f); },
   };
 }
-export const ui = createStore({ menu: null, dialog: null, preview: null, pick: null, toast: null, attack: {}, block: {}, pendingBlocker: null, logOpen: true, sound: localStorage.getItem('bt-sound') !== '0', hotseat: 0, pings: {} });
+export const ui = createStore({ menu: null, dialog: null, preview: null, pick: null, toast: null, attack: {}, block: {}, pendingBlocker: null, logOpen: true, sound: localStorage.getItem('bt-sound') !== '0', hotseat: 0, pings: {}, stackCenter: localStorage.getItem('bt-stack-center') !== '0', dragging: null, dropOver: null });
 export function useStore(store) { const [s, set] = useState(store.get()); useEffect(() => store.sub(set), [store]); return s; }
 
 export const rand32 = () => { const a = new Uint32Array(1); crypto.getRandomValues(a); return a[0]; };
@@ -86,6 +86,14 @@ export class GameController {
     const keys = this.actions.slice(Math.max(1, idx)).map(a => a.key);
     if (keys.length) await net.removeActions(this.id, keys);
   }
+  // back to seating with the same seats; the game so far is thrown away
+  async restart() {
+    await net.setMeta(this.id, { status: 'lobby', winnerName: '', startedAt: null });
+    const keys = this.actions.map(a => a.key); if (keys.length) await net.removeActions(this.id, keys);
+    await net.setUndo(this.id, null).catch(() => { }); await net.deleteRecord(this.id).catch(() => { });
+    this.recorded = false;
+  }
+  async cancel() { await net.deleteRecord(this.id).catch(() => { }); await net.deleteGame(this.id); }
   async approveUndo() { const u = this.undo; if (!u) return; if (this.lastAction()?.key === u.key) await net.removeAction(this.id, u.key); await net.setUndo(this.id, null); }
   async declineUndo() { await net.setUndo(this.id, null); }
 }

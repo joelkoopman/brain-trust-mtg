@@ -1,6 +1,6 @@
 // Dialogs and action flows: casting, abilities, library tools, zones, tokens, counters, modifiers.
 import { useState, useMemo } from 'preact/hooks';
-import { html, Modal, closeDialog, openDialog, pick, CardImg, manaText, richText, NumberPrompt, Confirm, TextPrompt, blip } from './ui_parts.js';
+import { html, Modal, closeDialog, openDialog, pick, CardImg, manaText, richText, NumberPrompt, Confirm, TextPrompt, blip, hover, unhover } from './ui_parts.js';
 import { ui, useStore } from './store.js';
 import { def, DB, isType, shortName, parseCost, activatedAbilities, manaAbilities, COLORS } from './cards.js';
 import * as E from './engine.js';
@@ -186,7 +186,7 @@ export function LookDialog({ owner, n, mode }) {
   return html`<${Modal} title=${{ scry: 'Scry ' + n, surveil: 'Surveil ' + n, look: 'Look at the top ' + n, reveal: 'Reveal the top ' + n }[mode]} onClose=${ok} wide>
     <p class="hint">${mode === 'reveal' ? 'Everyone sees these.' : 'Only you see these.'} Leftmost = top of library.</p>
     <div class="look-row">${order.map((i, k) => html`<div class="look-card">
-      <div class="look-img"><${CardImg} c=${s.cards[i]} d=${def(s.cards[i])} /></div>
+      <div class="look-img" onMouseEnter=${e => hover(e, { iid: i, c: s.cards[i], d: def(s.cards[i]), peek: true })} onMouseLeave=${() => unhover()}><${CardImg} c=${s.cards[i]} d=${def(s.cards[i])} /></div>
       <div class="seg small">${can.map(dd => html`<button class=${dest[i] === dd ? 'on' : ''} onClick=${() => setDest({ ...dest, [i]: dd })}>${label[dd]}</button>`)}</div>
       ${dest[i] === 'top' || dest[i] === 'bottom' ? html`<div class="ord"><button onClick=${() => mv(i, -1)} disabled=${k === 0}>◀</button><button onClick=${() => mv(i, 1)} disabled=${k === order.length - 1}>▶</button></div>` : ''}
     </div>`)}</div>
@@ -211,7 +211,7 @@ export function SearchDialog({ owner, filter: f0 }) {
   };
   return html`<${Modal} title=${'Search library' + (owner !== me() ? ` (${s.players[owner].name})` : '')} onClose=${closeDialog} wide>
     <div class="row"><input placeholder="Filter by name or type…" value=${q} onInput=${e => setQ(e.target.value)} autofocus /><span class="hint">${list.length} of ${lib.length}</span></div>
-    <div class="grid-cards">${list.map(c => html`<div class=${'gcard' + (sel.includes(c.iid) ? ' sel' : '')} onClick=${() => toggle(c.iid)} onMouseEnter=${() => ui.set({ preview: { iid: c.iid, c, d: def(c) } })}><${CardImg} c=${c} d=${def(c)} /></div>`)}</div>
+    <div class="grid-cards">${list.map(c => html`<div class=${'gcard' + (sel.includes(c.iid) ? ' sel' : '')} onClick=${() => toggle(c.iid)} onMouseEnter=${e => hover(e, { iid: c.iid, c, d: def(c), peek: true })} onMouseLeave=${() => unhover()}><${CardImg} c=${c} d=${def(c)} /></div>`)}</div>
     <div class="row wrap">Put chosen into: <div class="seg">${[['hand', 'Hand'], ['battlefield', 'Battlefield'], ['battlefield-tapped', 'Battlefield (tapped)'], ['graveyard', 'Graveyard'], ['top', 'Top of library'], ['exile', 'Exile']].map(([k, l]) => html`<button class=${to === k ? 'on' : ''} onClick=${() => setTo(k)}>${l}</button>`)}</div>
       <label class="chk"><input type="checkbox" checked=${shuffle} onChange=${e => setShuffle(e.target.checked)} /> Shuffle afterward</label></div>
     <div class="actions"><button class="btn" onClick=${closeDialog}>Cancel</button><button class="btn primary" onClick=${ok}>${sel.length ? `Take ${sel.length}` : 'Find nothing'}</button></div>
@@ -224,7 +224,7 @@ export function ZoneDialog({ owner, zone, cardMenu }) {
   const title = `${s.players[owner].name} — ${{ graveyard: 'Graveyard', exile: 'Exile', command: 'Command zone', library: 'Library' }[zone]} (${ids.length})`;
   return html`<${Modal} title=${title} onClose=${closeDialog} wide>
     ${ids.length ? '' : html`<p class="hint">Empty.</p>`}
-    <div class="grid-cards">${ids.map(i => { const c = s.cards[i]; const hide = c.exiledFaceDown && c.owner !== me(); return html`<div class="gcard" onClick=${e => cardMenu(e, c)} onMouseEnter=${() => !hide && ui.set({ preview: { iid: i, c, d: def(c) } })}><${CardImg} c=${c} d=${def(c)} back=${hide} />${c.exiledFaceDown ? html`<span class="fd">face down</span>` : ''}</div>`; })}</div>
+    <div class="grid-cards">${ids.map(i => { const c = s.cards[i]; const hide = c.exiledFaceDown && c.owner !== me(); return html`<div class="gcard" onClick=${e => cardMenu(e, c)} onMouseEnter=${e => !hide && hover(e, { iid: i, c, d: def(c) })} onMouseLeave=${() => unhover()}><${CardImg} c=${c} d=${def(c)} back=${hide} />${c.exiledFaceDown ? html`<span class="fd">face down</span>` : ''}</div>`; })}</div>
     <p class="hint">Click a card for options. Newest first.</p>
   </${Modal}>`;
 }
@@ -250,7 +250,7 @@ export function TokenDialog() {
     const r = await pick({ prompt: 'Create a token copy of which permanent?', filter: (k, id) => k === 'card' && s.cards[id]?.zone === 'battlefield' });
     if (r?.length) send({ t: 'token', copyOf: r[0].id, n, tapped });
   };
-  const T = t => html`<div class=${'tok' + (sel === t.id ? ' sel' : '')} onClick=${() => setSel(t.id)} onMouseEnter=${() => ui.set({ preview: { d: t } })}><${CardImg} d=${t} /></div>`;
+  const T = t => html`<div class=${'tok' + (sel === t.id ? ' sel' : '')} onClick=${() => setSel(t.id)} onMouseEnter=${e => hover(e, { d: t })} onMouseLeave=${() => unhover()}><${CardImg} d=${t} /></div>`;
   return html`<${Modal} title="Create tokens" onClose=${closeDialog} wide>
     <h4>Your deck makes</h4><div class="tok-row">${mine.map(T)}</div>
     <h4>Others</h4><div class="tok-row">${others.map(T)}<div class=${'tok custom' + (sel === 'custom' ? ' sel' : '')} onClick=${() => setSel('custom')}>Custom…</div></div>

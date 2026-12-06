@@ -43,8 +43,8 @@ export function Card({ st, c, size = 'm', onClick, onContext, group, extraClass 
   const pings = useStore(ui).pings;
   const pinged = Object.values(pings || {}).some(x => x.iid === c.iid && Date.now() - x.ts < 6000);
   const cls = ['card', 'sz-' + size, c.tapped && 'tapped', onBf && c.attacking != null && 'attacking', onBf && c.blocking && 'blocking', creature && c.sick && !E.kwOf(st, c).has('haste') && st.turn.active === c.ctrl && 'sick', pinged && 'pinged', c.token && 'token', extraClass].filter(Boolean).join(' ');
-  const enter = () => ui.set({ preview: { iid: c.iid, d, c } });
-  const leave = () => ui.set(s => s.preview?.iid === c.iid ? { preview: null } : {});
+  const enter = e => hover(e, { iid: c.iid, d, c });
+  const leave = () => unhover(c.iid);
   return html`<div class=${cls} data-iid=${c.iid} onClick=${e => { e.stopPropagation(); onClick && onClick(e, c); }} onContextMenu=${e => { e.preventDefault(); (onContext || onClick) && (onContext || onClick)(e, c); }} onMouseEnter=${enter} onMouseLeave=${leave}>
     <div class="face"><${CardImg} c=${c} d=${d} />
       ${counters.length ? html`<div class="ctrs">${counters.map(([k, v]) => html`<span class=${'ctr ctr-' + k.replace(/[^a-z]/gi, '')} title=${k}>${k === '+1/+1' ? '+' + v : k === '-1/-1' ? '−' + v : v + ' ' + k}</span>`)}</div>` : ''}
@@ -57,29 +57,48 @@ export function Card({ st, c, size = 'm', onClick, onContext, group, extraClass 
   </div>`;
 }
 
-// ---------- hover preview ----------
+// ---------- hover zoom: the card grows in place so it can be read ----------
+let hoverTimer = null;
+export function hover(e, payload) {
+  const el = e && e.currentTarget; const r = el && el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+  const rect = r ? { left: r.left, top: r.top, width: r.width, height: r.height } : null;
+  clearTimeout(hoverTimer);
+  hoverTimer = setTimeout(() => { if (!ui.get().dragging && (!el || el.isConnected)) ui.set({ preview: { ...payload, rect, el } }); }, 90);
+}
+// drop the zoom as soon as the pointer is no longer over the card it belongs to (or that card disappeared)
+if (typeof document !== 'undefined') document.addEventListener('mousemove', e => { const p = ui.get().preview; if (p && p.el && (!p.el.isConnected || !p.el.contains(e.target))) ui.set({ preview: null }); }, { passive: true });
+export function unhover(iid) { clearTimeout(hoverTimer); ui.set(s => !s.preview || iid == null || s.preview.iid === iid || s.preview.d?.name === iid ? { preview: null } : {}); }
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 export function Preview({ st }) {
-  const { preview } = useStore(ui);
-  if (!preview) return null;
-  const c = st.cards[preview.iid] || preview.c; const d = c ? def(c) : preview.d;
+  const { preview, dragging } = useStore(ui);
+  if (!preview || dragging || (preview.el && !preview.el.isConnected)) return null;
+  const c = preview.iid ? (st.cards[preview.iid] || preview.c) : preview.c; const d = c ? def(c) : preview.d;
   if (!d) return null;
-  const hidden = c?.faceDown || (c && c.zone === 'library') || (c && c.zone === 'hand' && preview.hidden);
+  const hidden = c?.faceDown || (c && c.zone === 'library' && !preview.peek) || (c && c.zone === 'hand' && preview.hidden);
   const counters = c ? Object.entries(c.counters || {}).filter(([, v]) => v > 0) : [];
   const creature = c && c.zone === 'battlefield' && E.isCreature(st, c);
   const kws = c && c.zone === 'battlefield' ? [...E.kwOf(st, c)].filter(k => !(d.kw || []).map(x => x.toLowerCase()).includes(k)) : [];
   const sg = sagaChapters(d);
-  return html`<div class="preview">
-    ${hidden ? html`<div class="cardback big"><span>BT</span></div>` : d.img ? html`<img src=${d.img} />` : html`<div class="cardtext big"><b>${d.name}</b><i>${d.type}</i><p>${d.text}</p></div>`}
-    ${!hidden && c ? html`<div class="pv-info">
-      ${creature ? html`<div><b>${E.pt(st, c).join('/')}</b>${c.damage ? html` · ${c.damage} damage` : ''}</div>` : ''}
-      ${counters.length ? html`<div>Counters: ${counters.map(([k, v]) => `${v} ${k}`).join(', ')}</div>` : ''}
-      ${kws.length ? html`<div>Also has: ${kws.join(', ')}</div>` : ''}
-      ${c.attachedTo && st.cards[c.attachedTo] ? html`<div>Attached to ${shortName(def(st.cards[c.attachedTo]).name)}</div>` : ''}
-      ${c.isCmd ? html`<div>Commander · cast ${st.players[c.owner]?.tax[c.iid] || 0}× from command zone</div>` : ''}
-      ${sg && c.zone === 'battlefield' ? html`<div>Lore ${c.counters.lore || 0} of ${sg.max}</div>` : ''}
-      ${c.token ? html`<div>Token</div>` : ''}
-      ${c.ctrl !== c.owner && c.zone === 'battlefield' ? html`<div>Owned by ${st.players[c.owner]?.name}</div>` : ''}
-    </div>` : ''}
+  const vw = window.innerWidth, vh = window.innerHeight;
+  const W = Math.round(clamp(Math.min(vw * 0.26, (vh - 40) / 1.395), 220, 340)), H = Math.round(W * 1.395);
+  const r = preview.rect;
+  let left, top;
+  if (r) { const cx = r.left + r.width / 2, cy = r.top + r.height / 2; left = clamp(cx - W / 2, 8, vw - W - 8); top = clamp(cy - H / 2, 8, vh - H - 8); }
+  else { left = vw - W - 24; top = clamp(70, 8, vh - H - 8); }
+  const info = !hidden && c ? [
+    creature ? html`<div><b>${E.pt(st, c).join('/')}</b>${c.damage ? html` · ${c.damage} damage` : ''}</div>` : '',
+    counters.length ? html`<div>Counters: ${counters.map(([k, v]) => `${v} ${k}`).join(', ')}</div>` : '',
+    kws.length ? html`<div>Also has: ${kws.map(k => k === 'unblockable' ? "can't be blocked" : k).join(', ')}</div>` : '',
+    c.attachedTo && st.cards[c.attachedTo] ? html`<div>Attached to ${shortName(def(st.cards[c.attachedTo]).name)}</div>` : '',
+    c.isCmd ? html`<div>Commander · cast ${st.players[c.owner]?.tax[c.iid] || 0}× from the command zone</div>` : '',
+    sg && c.zone === 'battlefield' ? html`<div>Lore ${c.counters.lore || 0} of ${sg.max}</div>` : '',
+    c.token ? html`<div>Token</div>` : '',
+    c.ctrl !== c.owner && c.zone === 'battlefield' ? html`<div>Owned by ${st.players[c.owner]?.name}</div>` : '',
+  ].filter(Boolean) : [];
+  const infoRight = left + W + 230 < vw;
+  return html`<div class="zoom" style=${{ left: left + 'px', top: top + 'px', width: W + 'px' }}>
+    ${hidden ? html`<div class="cardback big" style=${{ height: H + 'px' }}><span>BT</span></div>` : d.img ? html`<img src=${d.img} alt=${d.name} />` : html`<div class="cardtext big" style=${{ minHeight: H + 'px' }}><b>${d.name}</b><i>${d.type}</i><p>${d.text}</p></div>`}
+    ${info.length ? html`<div class=${'pv-info ' + (infoRight ? 'right' : 'left')}>${info}</div>` : ''}
   </div>`;
 }
 
