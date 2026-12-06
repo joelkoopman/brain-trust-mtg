@@ -90,7 +90,7 @@ function Seating({ g, meta, user }) {
   const start = async () => {
     const list = Object.keys(seats).sort().map(k => seats[k]).filter(Boolean);
     const first = rand32() % list.length;
-    await g.send({ t: 'setup', p: 0, seats: list.map(s => ({ uid: s.uid, name: s.name, deck: s.deck, commander: s.commander })), seed: rand32(), first, auto: !!meta.auto });
+    await g.send({ t: 'setup', p: 0, seats: list.map(s => ({ uid: s.uid, name: s.name, deck: s.deck, commander: s.commander })), seed: rand32(), first, auto: !!meta.auto, quick: true });
     await net.setMeta(g.id, { status: 'playing', startedAt: Date.now(), players: list.map(s => s.name).join(', ') });
   };
   return html`<main class="seating">
