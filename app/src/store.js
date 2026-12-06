@@ -59,7 +59,7 @@ export class GameController {
   async send(a) {
     const p = a.p ?? this.mySeat();
     const act = { ...a, p };
-    if (['mulligan', 'shuffle', 'roll'].includes(a.t) || (a.t === 'move' && a.shuffle)) act.seed = rand32();
+    act.seed = rand32(); // every action carries fresh randomness (shuffles, coin flips, "at random" effects); replays reuse it
     Object.keys(act).forEach(k => act[k] === undefined && delete act[k]);
     return net.push(this.id, JSON.parse(JSON.stringify(act)));
   }

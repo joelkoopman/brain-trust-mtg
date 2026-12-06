@@ -4,6 +4,7 @@ import { html, Modal, closeDialog, openDialog, pick, CardImg, manaText, richText
 import { ui, useStore } from './store.js';
 import { def, DB, isType, shortName, parseCost, activatedAbilities, manaAbilities, COLORS } from './cards.js';
 import * as E from './engine.js';
+import * as A from './auto.js';
 import { ReportDialog } from './ui_report.js';
 
 let G = null; export const setG = g => { G = g; };
@@ -74,7 +75,7 @@ export function CastDialog({ iid, opts, sel: sel0 }) {
         ${warn ? html`<div class="warn">Normally sorcery speed: your main phase, with an empty stack.</div>` : ''}
         ${/Convoke|Delve|Improvise|Escalate|additional cost|As an additional cost/.test(d.text || '') ? html`<div class="note">This card has extra or alternative costs (convoke, delve, discard…). Handle those by hand, then cast without auto-pay if needed.</div>` : ''}
         <div class="paybox">${pay ? html`<div class="pay-ok">Will tap: ${pay.sources.map(sx => html`<span class="chip">${shortName(def(s.cards[sx.iid]).name)}<small>${sx.color}${sx.sacrifice ? ' · sac' : ''}${sx.pain ? ' · 1 dmg' : ''}</small></span>`)}${Object.values(pay.pool || {}).some(v => v) ? html`<span class="chip">mana pool</span>` : ''}${!pay.sources.length && !Object.values(pay.pool || {}).some(v => v) ? 'nothing (free)' : ''}</div>` : html`<div class="warn">Not enough untapped mana sources for this cost.</div>`}</div>
-        <div class="targets">${targets.length ? html`Targets: ${targets.map(t => html`<span class="chip">${tgtName(t)}</span>`)}` : ''}<button class="btn small" onClick=${chooseTargets}>${targets.length ? 'Change targets' : 'Choose targets (optional)'}</button></div>
+        ${s.auto && A.cardIsScripted(d.name) ? html`<div class="note auto-note">Automatic: after you cast it, the site asks for any modes and targets, then does what the card says.</div>` : html`<div class="targets">${targets.length ? html`Targets: ${targets.map(t => html`<span class="chip">${tgtName(t)}</span>`)}` : ''}<button class="btn small" onClick=${chooseTargets}>${targets.length ? 'Change targets' : 'Choose targets (optional)'}</button></div>`}
         <div class="oracle">${richText(face ? face.oracle_text : d.text)}</div>
       </div>
     </div>

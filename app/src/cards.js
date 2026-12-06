@@ -9,9 +9,15 @@ export const COLORS = ['W', 'U', 'B', 'R', 'G'];
 export function def(c) {
   if (!c) return null;
   if (c.faceDown) return FACE_DOWN;
-  if (c.copyOf) return DB.cards[c.copyOf] || DB.tokens[c.copyOf] || FACE_DOWN;
+  if (c.copyOf) { const base = DB.cards[c.copyOf] || DB.tokens[c.copyOf] || FACE_DOWN; return c.copyExcept ? copyExcept(base, c.copyExcept) : base; }
   if (c.token) return DB.tokens[c.token] || CUSTOM[c.token] || FACE_DOWN;
   return DB.cards[c.name] || FACE_DOWN;
+}
+const COPY_CACHE = new Map();
+function copyExcept(base, ex) {
+  const key = base.name + '|' + ex.name; if (COPY_CACHE.has(key)) return COPY_CACHE.get(key);
+  const d = { ...base, name: ex.name, text: (base.text || '') + (ex.text ? '\n' + ex.text : ''), kw: [...new Set([...(base.kw || []), ...(ex.kw || [])])], copiedFrom: base.name };
+  COPY_CACHE.set(key, d); return d;
 }
 const FACE_DOWN = { name: 'Face-down card', type: 'Creature', text: '', power: '2', toughness: '2', kw: [], colors: [] };
 export const CUSTOM = {};
@@ -85,7 +91,7 @@ export function manaAbilities(d, c) {
     const ab = { tap: /\{T\}/.test(cost), sacrifice: /Sacrifice/.test(cost), pain: /deals 1 damage to you/.test(rest), mill: /Mill a card/.test(cost), payGeneric: 0, colors: [], amount: 1, text: l };
     const pg = cost.match(/\{(\d)\}/); if (pg) ab.payGeneric = +pg[1];
     if (/one mana of any color in your commander/.test(what)) { ab.identity = true; }
-    else if (/one mana of any color|any type that a land you control could produce/.test(what)) { ab.colors = COLORS.slice(); }
+    else if (/one mana of any color|any type that a land you control could produce/.test(what)) { ab.colors = COLORS.slice(); if (/add three mana of that type instead/.test(rest) && c?.counters?.['+1/+1'] > 0) ab.amount = 3; }
     else if (/three mana of any one color/.test(what)) { ab.colors = COLORS.slice(); ab.amount = 3; }
     else if (/for each/.test(what)) {
       const sym = (what.match(/\{([WUBRGC])\}/) || [])[1] || 'C';
