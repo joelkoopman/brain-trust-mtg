@@ -46,6 +46,7 @@ export function prepareSpell(st, item, c) {
   const key = item.face === 1 && S.adventure ? 'adventure' : S.spell ? 'spell' : S.enters ? 'enters' : null;
   if (!key) return;
   item.sc = { card: name, key }; item.lki = lkiOf(st, c);
+  if (S[key].onCast) safe(() => S[key].onCast(baseCtx(st, item)));
   autoAnnounce(st, item);
 }
 export function prepareActivated(st, item, c, a) {
@@ -85,6 +86,7 @@ export function pendingAnnounce(st) {
 function autoAnnounce(st, it) {
   for (let g = 0; g < 4; g++) {
     const need = announceNeed(st, it); if (!need) return;
+    if (need.step === 'cost' && need.spec.type === 'cards' && need.spec.min > need.spec.options.length) { it.costPaid = true; it.costUnpaid = true; E.log(st, it.ctrl, `${shortName(it.label || it.src)}: there's nothing to pay its cost with`, { auto: true }); continue; }
     if (need.step === 'targets') {
       const sc0 = getScript(it); if (sc0 && sc0.optional && need.spec.groups.some(gr => gr.options.length)) return; // "you may": let the player decide
       const forced = need.spec.groups.every(gr => gr.options.length === 0 ? gr.min === 0 || true : gr.min > 0 && gr.options.length <= gr.min && gr.min === gr.max);
@@ -99,6 +101,7 @@ function autoAnnounce(st, it) {
 function setTargets(st, it, tg) {
   it.tg = tg.map(group => group.map(t => ({ ...t, zc: t.kind === 'card' ? E.getCard(st, t.id)?.zc : undefined })));
   it.targets = it.tg.flat();
+  if (it.kind === 'ability' && !it.equip) { const ids = it.targets.filter(t => t.kind === 'card').map(t => t.id); if (ids.length) E.noteTargeted(st, it.ctrl, ids); }
   if (it.targets.length) E.log(st, it.ctrl, `${shortName(it.label || it.src)} targets ${it.targets.map(t => tname(st, t)).join(', ')}`, { auto: true });
 }
 export function announce(st, a) {
@@ -200,6 +203,7 @@ export function choose(st, a) {
 function runItem(st, it, s, answers) {
   const ctx = runCtx(st, it, answers);
   const label = shortName(it.label || it.src);
+  if (it.costUnpaid) { E.log(st, it.ctrl, `${label}: its cost couldn't be paid, so it does nothing`, { auto: true }); return; }
   // targets: if every chosen target is gone or illegal, the spell or ability does nothing
   if (it.tg && it.targets.length) {
     const live = it.tg.map((g, gi) => g.filter(t => stillLegal(st, it, gi, t)));
@@ -248,6 +252,7 @@ function baseCtx(st, it) {
     ctrs: c => (c && c.counters) || {},
     countersTotal: c => Object.values((c && c.counters) || {}).reduce((a, b) => a + (b > 0 ? b : 0), 0),
     hasCounters: c => Object.values((c && c.counters) || {}).some(v => v > 0),
+    isModified: c => !!c && E.isModified(st, c),
     bf: (f = () => true) => st.bf.map(a => C(st, a)).filter(c => c && f(c)),
     creatures: (f = () => true) => st.bf.map(a => C(st, a)).filter(c => c && E.isCreature(st, c) && f(c)),
     mine: c => !!c && c.ctrl === it.ctrl,
@@ -300,6 +305,7 @@ function runCtx(st, it, answers) {
       const lifelink = src && E.kwOf(st, src).has('lifelink');
       if (typeof target === 'number' || target.kind === 'player') {
         const p = typeof target === 'number' ? target : target.id;
+        if (st.preventAll?.[p] === st.turn.n) { L(`Damage to ${E.pname(st, p)} is prevented`); return 0; }
         E.lifeLoss(st, p, n); L(`${shortName(it.src)} deals ${n} damage to ${E.pname(st, p)} → ${st.players[p].life}`);
         if (lifelink) E.gainLife(st, src.ctrl, n);
         return n;
@@ -401,8 +407,12 @@ function runCtx(st, it, answers) {
     // a copy of a card, cast as a spell (it stops existing when it leaves the stack)
     castCopy(name) { const iid = E.newCardPublic(st, { name, owner: me, ctrl: me, zone: 'exile', token: 'copy', copyOf: name }); st.z[me].exile.push(iid); E.castSpell(st, { p: me, iid, free: true, sfx: 'c' + it.id }); },
     copyToken(name, n = 1, ctrl = me, except) { const made = []; for (let k = 0; k < n; k++) { const iid = E.newCardPublic(st, { name, owner: ctrl, ctrl, zone: 'none', token: 'copy', copyOf: name, copyExcept: except || null }); E.move(st, iid, 'battlefield', { ctrl, copyExcept: except || null }); made.push(iid); } if (made.length) L(`${E.pname(st, ctrl)} creates ${n > 1 ? n + ' tokens that are copies' : 'a token copy'} of ${shortName(name)}`); return made; },
+    attach(eq, to) { const e = C(st, eq?.iid ?? eq), t = C(st, to?.iid ?? to); if (!e || !t || e.zone !== 'battlefield' || t.zone !== 'battlefield') return; e.attachedTo = t.iid; L(`${shortName(E.cname(st, e.iid))} is attached to ${shortName(E.cname(st, t.iid))}`); },
+    phaseOut(c) { E.phaseOut(st, c?.iid ?? c); },
+    winGame(p = me, why) { L(`${E.pname(st, p)} wins${why ? ' — ' + why : ''}`, p); E.endGame(st, p, why || 'card effect'); },
+    preventDamageTo(p) { st.preventAll = st.preventAll || {}; st.preventAll[p] = st.turn.n; L(`All damage that would be dealt to ${E.pname(st, p)} this turn is prevented`, p); },
     becomeMonarch(p = me) { E.setMonarch(st, p); L(`${E.pname(st, p)} becomes the monarch`, p); },
-    gainControl(c, p) { const x = C(st, c?.iid ?? c); if (!x) return; x.ctrl = p; x.sick = true; if (x.attachedTo && /Equipment/.test(def(x).type || '')) x.attachedTo = null; L(`${E.pname(st, p)} gains control of ${shortName(E.cname(st, x.iid))}`); },
+    gainControl(c, p, opts = {}) { const x = C(st, c?.iid ?? c); if (!x || x.ctrl === p) return; const prev = x.ctrl; x.ctrl = p; x.sick = true; if (opts.whileSrc) { const w = C(st, opts.whileSrc); x.ctrlWhile = { src: opts.whileSrc, zc: w?.zc, ctrl: p, prev }; } L(`${E.pname(st, p)} gains control of ${shortName(E.cname(st, x.iid))}`); },
     reflexive(key, data = {}, text) { const c = C(st, it.iid) || { iid: it.iid, ctrl: me, owner: me, name: it.src }; E.pushTrigger(st, c, text || 'When you do…', shortName(it.src), { sc: { card: it.sc.card, key }, data: { ...ctx.data, ...data }, ctrl: me }); },
     delayed(c, key, data = {}, text, why) { const x = C(st, c?.iid ?? c) || { iid: c, ctrl: me, owner: me }; E.pushTrigger(st, x, text || 'Delayed trigger', why || shortName(it.src), { sc: { card: it.sc.card, key }, data, ctrl: me }); },
   });
@@ -447,6 +457,10 @@ export function blockProblem(st, blocker, attacker) {
   if (/can't block/i.test(def(blocker).text || '') && !/can't block (?:creatures|this turn)/.test(def(blocker).text || '')) return `${shortName(def(blocker).name)} can't block`;
   if (st.bf.some(x => { const e = E.getCard(st, x); return e && e.attachedTo === blocker.iid && /can't attack or block/.test(def(e).text || ''); })) return `${shortName(def(blocker).name)} can't block (Observed Stasis)`;
   if (/can't be blocked by creatures with greater power/.test(def(attacker).text || '') && E.pt(st, blocker)[0] > E.pt(st, attacker)[0]) return `${shortName(def(attacker).name)} can't be blocked by creatures with greater power`;
+  if (kb.has("can't block")) return `${shortName(def(blocker).name)} can't block this turn`;
+  const eqA = st.bf.map(x => E.getCard(st, x)).filter(e => e && e.attachedTo === attacker.iid).map(e => def(e).name);
+  if (eqA.includes('Wrecking Ball Arm') && E.pt(st, blocker)[0] <= 2) return `${shortName(def(attacker).name)} can't be blocked by creatures with power 2 or less`;
+  if (eqA.includes("Trailblazer's Boots") && st.bf.some(x => { const e = E.getCard(st, x); return e.ctrl === blocker.ctrl && E.isLand(e) && !/Basic/.test(def(e).type || ''); })) return `${shortName(def(attacker).name)} has nonbasic landwalk`;
   if (ka.has('intimidate') && !isType(def(blocker), 'Artifact') && !(def(blocker).colors || []).some(x => (def(attacker).colors || []).includes(x))) return `${shortName(def(attacker).name)} has intimidate`;
   return null;
 }

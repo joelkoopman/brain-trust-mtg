@@ -4,7 +4,7 @@ import { def, isType } from '../../app/src/cards.js';
 const decksAll = ['Counter Blitz', 'Limit Break', 'Revival Trance', 'Scions & Spellcraft'];
 let problems = 0, totalActions = 0, scripted = 0, autoLogs = 0, trigRes = 0, decisions = 0;
 function rnd(seed) { let a = seed >>> 0; return () => { a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
-for (let gi = 0; gi < +(process.argv[2] || 12); gi++) {
+for (let gi = +(process.argv[3] || 0); gi < +(process.argv[2] || 12); gi++) {
   const R = rnd(1000 + gi);
   const decks = [0, 1, 2].map(k => k === 0 ? decksAll[gi % 4] : decksAll[Math.floor(R() * 4)]);
   const g = game(decks, true);
@@ -16,8 +16,9 @@ for (let gi = 0; gi < +(process.argv[2] || 12); gi++) {
     return v; };
   try {
     for (let turn = 0; turn < 24 && !st.over; turn++) {
+      if (g.actions.length > 20000) throw new Error('runaway: ' + st.log.slice(-12).map(l => l.msg).join(' || '));
       const p = st.turn.active;
-      const settle = () => { for (let k = 0; k < 50; k++) { const d = A.currentDecision(st); if (!d && !st.stack.length) return; resolveAll(g, [answerRandom, answerRandom, answerRandom, answerRandom, answerRandom, answerRandom]); } };
+      const settle = () => { for (let k = 0; k < 50; k++) { if (g.actions.length > 20000) throw new Error('runaway: ' + st.log.slice(-12).map(l => l.msg).join(' || ')); const d = A.currentDecision(st); if (!d && !st.stack.length) return; resolveAll(g, [answerRandom, answerRandom, answerRandom, answerRandom, answerRandom, answerRandom]); } };
       // main 1: land + up to 3 spells (mana ignored)
       for (let k = 0; k < 6 && st.turn.step !== 'main1'; k++) { settle(); if (st.turn.step !== 'main1') g.act({ t: 'next', p }); }
       settle();

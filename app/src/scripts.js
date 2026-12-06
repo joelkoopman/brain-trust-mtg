@@ -208,7 +208,7 @@ card('Wakka, Devoted Guardian', {
 });
 card('Collective Effort', {
   spell: {
-    modes: { list: ['Destroy target creature with power 4 or greater', 'Destroy target enchantment', 'Put a +1/+1 counter on each creature target player controls'], min: 1, max: 3, prompt: 'Choose one or more (each extra mode costs tapping an untapped creature you control)' },
+    modes: ctx => ({ list: ['Destroy target creature with power 4 or greater', 'Destroy target enchantment', 'Put a +1/+1 counter on each creature target player controls'], min: 1, max: Math.min(3, 1 + ctx.creatures(c => ctx.mine(c) && !c.tapped).length), prompt: 'Choose one or more (each extra mode costs tapping an untapped creature you control)' }),
     cost: {
       spec: ctx => { const extra = ctx.mode.length - 1; if (extra <= 0) return null; const opts = ctx.creatures(c => ctx.mine(c) && !c.tapped).map(c => c.iid); return { type: 'cards', prompt: `Escalate: tap ${extra} untapped creature${extra > 1 ? 's' : ''} you control`, options: opts, min: Math.min(extra, opts.length), max: extra }; },
       pay: (ctx, v) => { const extra = ctx.mode.length - 1; const ids = (Array.isArray(v) ? v : []).filter(i => ctx.c(i) && !ctx.c(i).tapped); if (ids.length < extra) return false; for (const i of ids.slice(0, extra)) ctx.st.cards[i].tapped = true; return true; },
@@ -681,3 +681,102 @@ card('Meteor Golem', { etb: { targets: [T.perm({ ctrl: 'opp', nonland: true, pro
 card("Commander's Sphere", { act: [{ match: /Sacrifice this artifact: Draw a card/, run: ctx => ctx.draw(ctx.me, 1) }] });
 card('Mind Stone', { act: [{ match: /Sacrifice this artifact: Draw a card/, run: ctx => ctx.draw(ctx.me, 1) }] });
 card("Wayfarer's Bauble", { act: [{ match: /Sacrifice this artifact: Search/, run: ctx => ctx.search({ filter: c => basicLand(ctx, c), to: 'battlefield', tapped: true, what: 'a basic land' }) }] });
+
+// ================================================================ Limit Break
+SCRIPTS.__generic.melee = { run: ctx => { const c = ctx.c(ctx.data.subject); const n = ctx.data.n || 0; if (c && c.zone === 'battlefield' && n) ctx.pump(c, n, n); } };
+const isEquip = (ctx, c) => /Equipment/.test(ctx.def(c).type || '');
+const equippedBy = (ctx, c) => ctx.bf(e => e.attachedTo === c.iid && isEquip(ctx, e));
+const historic = (ctx, c) => ctx.type(c, 'Artifact') || /Legendary|Saga/.test(ctx.def(c).type || '');
+const topOf = (ctx, p = ctx.me) => { const lib = ctx.st.z[p].library; return lib.length ? lib[lib.length - 1] : null; };
+function destroyAll(ctx, cs) { const safe = cs.filter(c => ctx.kw(c).has('indestructible')); for (const c of cs) if (!safe.includes(c)) ctx.destroy(c); if (safe.length) ctx.log(`${safe.map(c => ctx.name(c.iid)).join(', ')} ${safe.length > 1 ? 'are' : 'is'} indestructible`); }
+card('Cloud, Ex-SOLDIER', {
+  etb: { targets: [T.perm({ ctrl: 'you', min: 0, max: 1, where: (ctx, c) => isEquip(ctx, c), prompt: 'Attach up to one Equipment you control to Cloud' })], run: ctx => { const e = ctx.t1(0); if (e && ctx.card?.zone === 'battlefield') ctx.attach(e, ctx.card); } },
+  attack: { run: ctx => { const n = ctx.creatures(c => ctx.mine(c) && c.attacking != null && equippedBy(ctx, c).length > 0).length; if (n) ctx.draw(ctx.me, n); else ctx.log('No equipped attacking creatures, so no cards'); const cl = ctx.card; if (cl?.zone === 'battlefield' && ctx.power(cl) >= 7) ctx.treasure(ctx.me, 2); } },
+});
+card('Tifa, Martial Artist', { yourCombatDamage: {
+  trigIf: ctx => (ctx.data.hits || []).some(h => { const c = ctx.c(h.subject); return c && c.zone === 'battlefield' && ctx.power(c) >= 7; }),
+  run: ctx => { for (const c of ctx.creatures(c => ctx.mine(c) && c.tapped)) ctx.untap(c); ctx.log('Tifa untaps all creatures you control'); if ((ctx.st.combatN || 1) === 1 && ctx.st.turn.active === ctx.me) { ctx.st.extraCombats = (ctx.st.extraCombats || 0) + 1; ctx.log('There is an additional combat phase after this one'); } },
+} });
+card('Cid, Freeflier Pilot', { act: [{ match: /Return target Equipment or Vehicle card/, targets: [T.gy({ owner: 'you', where: (ctx, c) => /Equipment|Vehicle/.test(ctx.def(c).type || ''), prompt: 'Return which Equipment or Vehicle card to your hand?' })], run: ctx => { const t = ctx.t1(0); if (t) ctx.toHand(t); } }] });
+card("Cloud's Limit Break", { spell: {
+  modes: { prompt: 'Tiered — choose one (tap the extra mana for that tier yourself)', list: ['Cross-Slash (+{0}): destroy target tapped creature', 'Blade Beam (+{1}): destroy any number of target tapped creatures with different controllers', 'Omnislash (+{3}{W}): destroy all tapped creatures'] },
+  targets: ctx => ctx.mode[0] === 0 ? [T.creature({ where: (c2, c) => c.tapped, prompt: 'Destroy which tapped creature?' })] : ctx.mode[0] === 1 ? ctx.players.map(p => T.creature({ min: 0, max: 1, where: (c2, c) => c.tapped && c.ctrl === p, prompt: `Up to one tapped creature ${ctx.pname(p)} controls` })) : [],
+  run: ctx => { if (ctx.mode[0] === 2) { destroyAll(ctx, ctx.creatures(c => c.tapped)); return; } (ctx.it.tg || []).forEach((_, i) => { for (const c of ctx.t(i)) ctx.destroy(c); }); },
+} });
+card('Elena, Turk Recruit', {
+  etb: { targets: [T.gy({ owner: 'you', where: (ctx, c) => historic(ctx, c) && !/Assassin/.test(ctx.def(c).type || ''), prompt: 'Return which non-Assassin historic card to your hand?' })], run: ctx => { const t = ctx.t1(0); if (t) ctx.toHand(t); } },
+  castHistoric: { run: ctx => { if (ctx.card?.zone === 'battlefield') ctx.addCounters(ctx.card, '+1/+1', 1); } },
+});
+card('Heidegger, Shinra Executive', {
+  beginCombat: { targets: [T.creature({ ctrl: 'you', prompt: 'Which creature you control gets +X/+0 (X = Soldiers you control)?' })], run: ctx => { const t = ctx.t1(0); const x = ctx.bf(c => ctx.mine(c) && /Soldier/.test(ctx.def(c).type || '')).length; if (t && x) ctx.pump(t, x, 0); } },
+  endStep: { run: ctx => { const mine = ctx.creatures(c => ctx.mine(c)).length; const n = ctx.opps.filter(o => ctx.creatures(c => c.ctrl === o).length > mine).length; if (n) ctx.token('Soldier', n); else ctx.log('No opponent controls more creatures than you'); } },
+});
+card('Helitrooper', { attack: { targets: [T.creature({ other: true, where: (c2, c) => c.attacking != null, prompt: 'Which other attacking creature gains flying?' })], run: ctx => { const t = ctx.t1(0); if (t) ctx.grant(t, ['flying']); } } });
+const hasCommander = ctx => ctx.bf(c => ctx.mine(c) && c.isCmd).length > 0;
+card('SOLDIER Military Program', { beginCombat: {
+  modes: ctx => ({ prompt: hasCommander(ctx) ? 'Choose one — or both, since you control a commander' : 'Choose one', list: ['Create a 1/1 white Soldier creature token', 'Put a +1/+1 counter on each of up to two Soldiers you control'], min: 1, max: hasCommander(ctx) ? 2 : 1 }),
+  run: ctx => { if (ctx.mode.includes(0)) ctx.token('Soldier', 1); if (ctx.mode.includes(1)) { const so = ctx.creatures(c => ctx.mine(c) && /Soldier/.test(ctx.def(c).type || '')).map(c => c.iid); const pick = ctx.chooseCards({ prompt: 'Put a +1/+1 counter on each of up to two Soldiers you control', options: so, min: 0, max: 2, always: true }); for (const i of pick) ctx.addCounters(ctx.c(i), '+1/+1', 1); } },
+} });
+card('Ultimate Magic: Holy', { spell: { run: ctx => { for (const c of ctx.bf(c => ctx.mine(c))) ctx.eot(c, { kw: ['indestructible'] }); ctx.log('Permanents you control gain indestructible until end of turn'); if (ctx.it.from === 'exile') ctx.preventDamageTo(ctx.me); } } });
+card('Avalanche of Sector 7', { oppArtifactAbility: { run: ctx => { const p = ctx.data.player; if (p != null) ctx.damage(p, 1); } } });
+card('Cait Sith, Fortune Teller', {
+  beginCombat: { run: ctx => { ctx.scry(1); const top = topOf(ctx); if (!top) return; const mv = ctx.mv(ctx.c(top)); ctx.exile(top); ctx.log(`${ctx.pname(ctx.me)} may play ${ctx.name(top)} this turn (from exile)`); ctx.reflexive('caitPump', { mv }, `Target creature you control gets +${mv}/+0 until end of turn.`); } },
+  caitPump: { targets: [T.creature({ ctrl: 'you', prompt: 'Which creature you control gets +X/+0?' })], run: ctx => { const t = ctx.t1(0); if (t) ctx.pump(t, ctx.data.mv || 0, 0); } },
+});
+card('Summon: Kujata', {
+  saga1: { targets: [T.creature({ min: 0, max: 2, prompt: 'Lightning: 3 damage to each of up to two target creatures' })], run: ctx => { for (const c of ctx.t(0)) ctx.damage(c, 3); } },
+  saga2: { targets: [T.creature({ min: 0, max: 3, prompt: "Ice: up to three target creatures can't block this turn" })], run: ctx => { const ts = ctx.t(0); for (const c of ts) ctx.eot(c, { kw: ["can't block"] }); if (ts.length) ctx.log(`${ts.map(c => ctx.name(c.iid)).join(', ')} can't block this turn`); } },
+  saga3: { run: ctx => { const h = ctx.hand(); let mv = null; if (h.length) { const d = ctx.chooseOne({ prompt: 'Fire: discard a card, then draw two', options: h, private: true }); if (d) { mv = ctx.mv(ctx.c(d)); ctx.discard(ctx.me, [d]); } } ctx.draw(ctx.me, 2); if (mv != null) ctx.reflexive('kujataFire', { mv }, `Kujata deals ${mv} damage to each opponent.`); } },
+  kujataFire: { run: ctx => { for (const o of ctx.opps) ctx.damage(o, ctx.data.mv || 0); } },
+});
+card('Ultimate Magic: Meteor', { spell: { run: ctx => { for (const c of ctx.creatures()) ctx.damage(c, 7); if (ctx.it.from !== 'exile') return; const pick = []; for (const o of ctx.opps) { const opts = ctx.bf(c => c.ctrl === o && (ctx.type(c, 'Artifact') || ctx.isLand(c))).map(c => c.iid); const k = opts.length ? ctx.chooseOne({ prompt: `Meteor: choose an artifact or land ${ctx.pname(o)} controls to destroy`, options: opts }) : null; if (k) pick.push(k); } for (const i of pick) ctx.destroy(i); } } });
+card('Vincent, Vengeful Atoner', {
+  yourCombatDamage: { run: ctx => { if (ctx.card?.zone === 'battlefield') ctx.addCounters(ctx.card, '+1/+1', 1); } },
+  combatDamagePlayer: { run: ctx => { const v = ctx.card; if (!v || v.zone !== 'battlefield' || ctx.power(v) < 7) { ctx.log("Vincent's power is less than 7, so Chaos does nothing"); return; } const p = ctx.data.player, n = ctx.data.n || 0; for (const o of ctx.opps.filter(o => o !== p)) ctx.damage(o, n); } },
+});
+card('Yuffie, Materia Hunter', { etb: { targets: [T.perm({ types: ['Artifact'], where: (ctx, c) => !ctx.isCreature(c), prompt: 'Gain control of which noncreature artifact (for as long as you control Yuffie)?' })], run: ctx => { const t = ctx.t1(0), y = ctx.card; if (!y || y.zone !== 'battlefield') return; if (t && y.ctrl === ctx.me) ctx.gainControl(t, ctx.me, { whileSrc: y.iid }); const eqs = ctx.bf(c => ctx.mine(c) && isEquip(ctx, c) && c.attachedTo !== y.iid).map(c => c.iid); if (!eqs.length) return; const e = ctx.chooseCards({ prompt: 'You may attach an Equipment you control to Yuffie', options: eqs, min: 0, max: 1, always: true }); if (e.length) ctx.attach(e[0], y); } } });
+card('Bugenhagen, Wise Elder', { upkeep: { cond: ctx => ctx.creatures(c => ctx.mine(c) && ctx.power(c) >= 7).length > 0, run: ctx => ctx.draw(ctx.me, 1) } });
+card("Lifestream's Blessing", { spell: { onCast: ctx => { ctx.it.castX = Math.max(0, ...ctx.creatures(c => ctx.mine(c)).map(c => ctx.power(c))); }, run: ctx => { const x = ctx.it.castX ?? 0; ctx.draw(ctx.me, x); if (ctx.it.from === 'exile') ctx.gainLife(ctx.me, 2 * x); } } });
+card('Professor Hojo', { targetedByActivated: { run: ctx => ctx.draw(ctx.me, 1) } });
+card('Aerith, Last Ancient', { endStep: { cond: ctx => (ctx.st.lifeGained?.[ctx.me] || 0) > 0, targets: [T.gy({ owner: 'you', where: (ctx, c) => ctx.type(c, 'Creature'), prompt: 'Return which creature card from your graveyard?' })], run: ctx => { const t = ctx.t1(0); if (!t) return; if ((ctx.st.lifeGained?.[ctx.me] || 0) >= 7) ctx.toBattlefield(t); else ctx.toHand(t); } } });
+card('Barret, Avalanche Leader', {
+  equipmentEnters: { run: ctx => ctx.token('Rebel', 1) },
+  beginCombat: { targets: [T.perm({ ctrl: 'you', min: 0, max: 1, where: (ctx, c) => isEquip(ctx, c), prompt: 'Attach up to one Equipment you control…' }), T.creature({ ctrl: 'you', where: (ctx, c) => /Rebel/.test(ctx.def(c).type || ''), prompt: '…to which Rebel you control?' })], run: ctx => { const e = ctx.t1(0), r = ctx.t1(1); if (e && r) ctx.attach(e, r); } },
+});
+card('Red XIII, Proud Warrior', { etb: { targets: [T.gy({ owner: 'you', where: (ctx, c) => /Aura|Equipment/.test(ctx.def(c).type || ''), prompt: 'Return which Aura or Equipment card to your hand?' })], run: ctx => { const t = ctx.t1(0); if (t) ctx.toHand(t); } } });
+card('Sephiroth, Fallen Hero', { attack: { targets: [T.creature({ min: 0, max: 1, prompt: 'You may put a cell counter on target creature' })], run: ctx => { const t = ctx.t1(0); if (t) ctx.addCounters(t, 'cell', 1); const mods = ctx.creatures(c => ctx.mine(c) && ctx.isModified(c)); for (const c of mods) { const x = ctx.st.cards[c.iid]; x.eotBase = [...(x.eotBase || []), [7, 5]]; } if (mods.length) ctx.log(`${mods.map(c => ctx.name(c.iid)).join(', ')} ${mods.length > 1 ? 'have' : 'has'} base power and toughness 7/5 until end of turn`); } } });
+card('Conformer Shuriken', { equippedAttack: { targets: ctx => [T.creature({ where: (c2, c) => c.ctrl === ctx.data.defender, prompt: 'Tap which creature the defending player controls?' })], run: ctx => { const t = ctx.t1(0), m = ctx.c(ctx.data.subject); if (!t) return; ctx.tap(t); if (m && m.zone === 'battlefield') { const d = ctx.power(t) - ctx.power(m); if (d > 0) ctx.addCounters(m, '+1/+1', d); } } } });
+card('Austere Command', { spell: { modes: { prompt: 'Choose two', list: ['Destroy all artifacts', 'Destroy all enchantments', 'Destroy all creatures with mana value 3 or less', 'Destroy all creatures with mana value 4 or greater'], min: 2, max: 2 }, run: ctx => { const m = ctx.mode; destroyAll(ctx, ctx.bf(c => (m.includes(0) && ctx.type(c, 'Artifact')) || (m.includes(1) && ctx.type(c, 'Enchantment')) || (ctx.isCreature(c) && ((m.includes(2) && ctx.mv(c) <= 3) || (m.includes(3) && ctx.mv(c) >= 4))))); } } });
+card('Clever Concealment', { spell: { targets: [T.perm({ ctrl: 'you', nonland: true, min: 0, max: 99, prompt: 'Phase out any number of nonland permanents you control' })], run: ctx => { for (const c of ctx.t(0)) ctx.phaseOut(c); } } });
+card('Puresteel Paladin', { equipmentEnters: { run: ctx => { if (ctx.may('Puresteel Paladin: draw a card?')) ctx.draw(ctx.me, 1); } } });
+card('Unfinished Business', { spell: { targets: [T.gy({ owner: 'you', where: (ctx, c) => ctx.type(c, 'Creature'), prompt: 'Return which creature card to the battlefield?' }), T.gy({ owner: 'you', min: 0, max: 2, where: (ctx, c) => /Aura|Equipment/.test(ctx.def(c).type || ''), prompt: 'Up to two Aura and/or Equipment cards to return attached to it' })], run: ctx => { const cr = ctx.t1(0); if (!cr) return; ctx.toBattlefield(cr); const c = ctx.c(cr.iid); if (!c || c.zone !== 'battlefield') return; for (const e of ctx.t(1)) { ctx.toBattlefield(e); const x = ctx.c(e.iid); if (x && x.zone === 'battlefield') ctx.attach(x, c); } } } });
+card('Vanquish the Horde', { spell: { run: ctx => destroyAll(ctx, ctx.creatures()) } });
+card('Chaos Warp', { spell: { targets: [T.perm({ prompt: 'Which permanent does its owner shuffle into their library?' })], run: ctx => { const t = ctx.t1(0); if (!t) return; const o = t.owner; ctx.toLibrary(t, 'top'); ctx.shuffle(o); const top = topOf(ctx, o); if (!top) return; ctx.reveal([top], o); if (isPermCard(ctx, ctx.c(top))) ctx.toBattlefield(top, { ctrl: o }); } } });
+card('Hellkite Tyrant', {
+  combatDamagePlayer: { run: ctx => { const p = ctx.data.player; const arts = ctx.bf(c => c.ctrl === p && ctx.type(c, 'Artifact')); for (const a of arts) ctx.gainControl(a, ctx.me); if (!arts.length) ctx.log(`${ctx.pname(p)} controls no artifacts`); } },
+  upkeep: { cond: ctx => ctx.bf(c => ctx.mine(c) && ctx.type(c, 'Artifact')).length >= 20, run: ctx => ctx.winGame(ctx.me, 'Hellkite Tyrant (twenty or more artifacts)') },
+});
+card('Professional Face-Breaker', {
+  yourCombatDamage: { run: ctx => ctx.treasure(ctx.me, 1) },
+  act: [{ match: /Sacrifice a Treasure/,
+    cost: { spec: ctx => { const tr = ctx.bf(c => ctx.mine(c) && /Treasure/.test(ctx.def(c).type || '')).map(c => c.iid); return { type: 'cards', prompt: tr.length ? 'Sacrifice which Treasure?' : 'You control no Treasure (choose none to stop)', options: tr, min: tr.length ? 1 : 0, max: tr.length ? 1 : 0 }; }, pay: (ctx, v) => { const i = (Array.isArray(v) ? v : [])[0]; if (!i) { ctx.it.costFailed = true; return true; } if (!ctx.c(i) || ctx.c(i).zone !== 'battlefield') return false; ctx.sacrificeCost(i); return true; } },
+    run: ctx => { if (ctx.it.costFailed) { ctx.log('No Treasure was sacrificed, so nothing happens'); return; } const top = topOf(ctx); if (!top) return; ctx.exile(top); ctx.log(`${ctx.pname(ctx.me)} may play ${ctx.name(top)} this turn (from exile)`); } }],
+});
+card('Decimate', { spell: { targets: [T.perm({ types: ['Artifact'], prompt: 'Destroy which artifact?' }), T.creature({ prompt: 'Destroy which creature?' }), T.perm({ types: ['Enchantment'], prompt: 'Destroy which enchantment?' }), T.perm({ where: (ctx, c) => ctx.isLand(c), prompt: 'Destroy which land?' })], run: ctx => { const seen = new Set(); for (const i of [0, 1, 2, 3]) { const c = ctx.t1(i); if (c && !seen.has(c.iid)) { seen.add(c.iid); ctx.destroy(c); } } } } });
+const armory = { targets: [T.perm({ min: 0, max: 99, where: (ctx, c) => isEquip(ctx, c), prompt: 'Attach any number of target Equipment to Armory Automaton' })], run: ctx => { const a = ctx.card; if (a?.zone !== 'battlefield') return; for (const e of ctx.t(0)) ctx.attach(e, a); } };
+card('Armory Automaton', { etb: armory, attack: armory });
+card('Sword of the Animist', { equippedAttack: { run: ctx => { if (ctx.may('Sword of the Animist: search your library for a basic land and put it onto the battlefield tapped?')) ctx.search({ filter: c => basicLand(ctx, c), to: 'battlefield', tapped: true, what: 'a basic land' }); } } });
+card('Zack Fair', { act: [{ match: /Sacrifice Zack Fair/, targets: [T.creature({ ctrl: 'you', prompt: "Which creature you control gains indestructible (and gets Zack's counters and Equipment)?" })], run: ctx => { const t = ctx.t1(0); if (!t) return; ctx.grant(t, ['indestructible']); for (const [k, v] of Object.entries(ctx.lki.counters || {})) if (v > 0) ctx.addCounters(t, k, v); for (const e of ctx.lki.attached || []) { const x = ctx.c(e); if (x && x.zone === 'battlefield' && isEquip(ctx, x)) ctx.attach(x, t); } } }] });
+card('Barret Wallace', { attack: { run: ctx => { const n = ctx.creatures(c => ctx.mine(c) && equippedBy(ctx, c).length > 0).length; const d = ctx.data.defender; if (n && d != null) ctx.damage(d, n); else ctx.log('No equipped creatures, so no damage'); } } });
+card('Dispatch', { spell: { targets: [T.creature({ prompt: 'Tap which creature?' })], run: ctx => { const t = ctx.t1(0); if (!t) return; ctx.tap(t); if (ctx.bf(c => ctx.mine(c) && ctx.type(c, 'Artifact')).length >= 3) ctx.exile(t); } } });
+card('Secret Rendezvous', { spell: { targets: [T.player({ ctrl: 'opp', prompt: 'Which opponent draws three cards with you?' })], run: ctx => { ctx.draw(ctx.me, 3); const t = ctx.t1(0); if (t) ctx.draw(t.player, 3); } } });
+card('Furious Rise', { endStep: { cond: ctx => ctx.creatures(c => ctx.mine(c) && ctx.power(c) >= 4).length > 0, run: ctx => { const top = topOf(ctx); if (!top) return; for (const x of Object.values(ctx.st.cards)) if (x.furiousRise === ctx.src) x.furiousRise = null; ctx.exile(top); ctx.st.cards[top].furiousRise = ctx.src; ctx.log(`${ctx.pname(ctx.me)} may play ${ctx.name(top)} until Furious Rise exiles another card`); } } });
+card('Vandalblast', { spell: { targets: ctx => ctx.it.alt === 'overload' ? [] : [T.perm({ types: ['Artifact'], ctrl: 'opp', prompt: "Destroy which artifact you don't control?" })], run: ctx => { if (ctx.it.alt === 'overload') { destroyAll(ctx, ctx.bf(c => !ctx.mine(c) && ctx.type(c, 'Artifact'))); return; } const t = ctx.t1(0); if (t) ctx.destroy(t); } } });
+card('Cultivate', { spell: { run: ctx => { const got = ctx.search({ filter: c => basicLand(ctx, c), max: 2, to: 'hand', reveal: true, shuffle: false, what: 'up to two basic lands' }); if (got.length) { const b = got.length === 1 ? got[0] : ctx.chooseOne({ prompt: 'Put which land onto the battlefield tapped? (The other goes to your hand.)', options: got }); if (b) ctx.toBattlefield(b, { tapped: true }); } ctx.shuffle(ctx.me); } } });
+card('Harmonize', { spell: { run: ctx => ctx.draw(ctx.me, 3) } });
+card("Nature's Lore", { spell: { run: ctx => ctx.search({ filter: c => /Forest/.test(ctx.def(c).type || ''), to: 'battlefield', what: 'a Forest card' }) } });
+card('Rampant Growth', { spell: { run: ctx => ctx.search({ filter: c => basicLand(ctx, c), to: 'battlefield', tapped: true, what: 'a basic land' }) } });
+card("Explorer's Scope", { equippedAttack: { run: ctx => { const top = topOf(ctx); if (!top) return; ctx.log(`${ctx.pname(ctx.me)} looks at the top card of their library`); if (!ctx.isLand(ctx.c(top))) return; if (ctx.may(`Explorer's Scope: put ${ctx.name(top)} onto the battlefield tapped?`)) ctx.toBattlefield(top, { tapped: true }); } } });
+card("Hero's Blade", { legendaryEnters: { run: ctx => { const c = ctx.c(ctx.data.subject), b = ctx.card; if (c?.zone === 'battlefield' && b?.zone === 'battlefield' && ctx.may(`Attach Hero's Blade to ${ctx.name(c.iid)}?`)) ctx.attach(b, c); } } });
+card('Mask of Memory', { equippedCombatDamage: { run: ctx => { if (!ctx.may('Mask of Memory: draw two cards, then discard a card?')) return; ctx.draw(ctx.me, 2); const h = ctx.hand(); if (h.length) ctx.discard(ctx.me, [ctx.chooseOne({ prompt: 'Discard a card', options: h, private: true })].filter(Boolean)); } } });
+card('Skullclamp', { equippedDies: { run: ctx => ctx.draw(ctx.me, 2) } });
