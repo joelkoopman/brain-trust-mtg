@@ -34,7 +34,7 @@ export function put(g, p, name, counters) {
   if (counters) for (const k in counters) c.counters[k] = (c.counters[k] || 0) + counters[k];
   return iid;
 }
-export function toHand(g, p, name) { const iid = find(g, p, name, ['library', 'graveyard', 'exile', 'command']); E.move(g.st, iid, 'hand'); return iid; }
+export function toHand(g, p, name) { const iid = find(g, p, name, ['hand', 'library', 'graveyard', 'exile', 'command']); if (g.st.cards[iid].zone !== 'hand') E.move(g.st, iid, 'hand'); return iid; }
 export function toGy(g, p, name) { const iid = find(g, p, name, ['library', 'hand']); E.move(g.st, iid, 'graveyard'); return iid; }
 export function cast(g, p, name, extra = {}) { const iid = g.st.cards[name] ? name : find(g, p, name, ['hand', 'library', 'command', 'graveyard', 'exile']); if (g.st.cards[iid].zone === 'library') E.move(g.st, iid, 'hand'); g.act({ t: 'cast', p, iid, ...extra }); return iid; }
 export function activate(g, p, iid, re, extra = {}) {

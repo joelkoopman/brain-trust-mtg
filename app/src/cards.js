@@ -174,9 +174,14 @@ export function triggers(d) {
   const nm = d.name.split(' // ')[0];
   const sn = shortName(d.name);
   const self = `(?:${esc(nm)}|${esc(sn)}|this creature|this artifact|this enchantment|this Vehicle|this land|it)`;
+  const first = nm.split(' ')[0];
+  const self2 = `(?:${esc(nm)}|${esc(sn)}|${esc(first)}|this creature|this artifact|this enchantment|this Aura|this Equipment|this Vehicle|this land|it)`;
   const add = (ev, text, extra = {}) => out.push({ ev, text, ...extra });
+  // v2: abilities version 1 didn't spot. They only fire when card automation is on, so older games replay unchanged.
+  const add2 = (ev, text, extra = {}) => { if (!out.some(o => o.ev === ev && o.text === text)) out.push({ ev, text, v2: true, ...extra }); };
   for (const raw of lines(d)) {
     const l = raw.replace(/^[A-Z][\w' !—-]*? — /, '');
+    if (/^Equipped creature .*"Whenever this creature attacks/.test(l)) { add2('equippedAttack', raw); continue; }
     if (!/^(When|Whenever|At the beginning)/.test(l)) continue;
     let m;
     if (new RegExp(`^When(?:ever)? ${self} enters(?: or (?:attacks|dies))?`).test(l)) add('etb', raw);
@@ -222,6 +227,14 @@ export function triggers(d) {
     if (/^Whenever you sacrifice a Clue/.test(l)) add('sacClue', raw);
     if (/^Whenever you gain life/.test(l)) add('gainLife', raw);
     if (/^Whenever one or more opponents lose life/.test(l)) add('oppLoseLife', raw);
+    if (!out.some(o => o.text === raw && o.ev === 'etb') && new RegExp(`^When(?:ever)? ${self2} enters`).test(l)) add2('etb', raw);
+    if (/ and whenever you cast a noncreature spell/.test(l) && !out.some(o => o.text === raw && o.ev === 'castNoncreature')) add2('castNoncreature', raw);
+    if (/^Whenever a land an opponent controls enters/.test(l)) add2('oppLandEnters', raw);
+    if (/^Whenever your commander enters or attacks/.test(l)) add2('cmdEntersOrAttacks', raw);
+    if (new RegExp(`^When(?:ever)? ${self2} is put into a graveyard from the battlefield`).test(l)) add2('toGraveyardSelf', raw);
+    if (/^Whenever you play a land from exile or cast a spell from exile/.test(l)) add2('fromExile', raw);
+    if (/^Whenever one or more creatures an opponent controls attack you and aren't blocked/.test(l)) add2('unblockedVsYou', raw);
+    if (/^Whenever you attack with one or more Birds/.test(l)) add2('attackBirds', raw);
     if (/^Whenever a permanent you control leaves the battlefield|^Whenever another permanent you control is put into a graveyard/.test(l)) add('yourPermLeaves', raw);
   }
   trigCache.set(d.name + d.text?.length, out);

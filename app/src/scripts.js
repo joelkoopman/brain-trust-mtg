@@ -24,6 +24,7 @@ const basicLand = (ctx, c) => /Basic/.test(ctx.def(c).type || '') && ctx.type(c,
 function card(name, obj) {
   SCRIPTS[name] = obj;
   if (obj.act) obj.act.forEach((a, i) => { obj['act' + i] = a; });
+  for (const k of Object.keys(obj)) if (k !== 'act' && Array.isArray(obj[k])) obj[k].forEach((a, i) => { obj[k + '#' + i] = a; });
 }
 function share(names, obj) { for (const n of names) card(n, obj); }
 // counters on each chosen target
@@ -388,3 +389,161 @@ card('Terramorphic Expanse', { act: [{ match: /Sacrifice this land/, run: ctx =>
 card('Forge of Heroes', { act: [{ match: /Choose target commander/, targets: [T.creature({ where: (ctx, c) => c.isCmd && c.enteredTurn === ctx.st.turn.n, prompt: 'Which commander that entered this turn?' })], run: ctx => { const t = ctx.t1(0); if (t) ctx.addCounters(t, '+1/+1', 1); } }] });
 card('Nesting Grounds', { act: [{ match: /Move a counter/, targets: [T.perm({ ctrl: 'you', where: hasCtr, prompt: 'Move a counter from which permanent you control?' }), T.perm({ distinct: 0, prompt: 'Onto which other permanent?' })], run: ctx => { const from = ctx.t1(0), to = ctx.t1(1); if (!from || !to) return; const k = ctx.chooseCounterKind(from); if (k) ctx.moveCounters(from, to, k, 1); } }] });
 card('Clue', { act: [{ match: /Sacrifice/, run: ctx => ctx.draw(ctx.me, 1) }] });
+
+// ================================================================ keyword mechanics shared by many cards
+card('__generic', {
+  prowess: { run: ctx => { if (ctx.card && ctx.isCreature(ctx.card)) ctx.pump(ctx.card, 1, 1); } },
+  rebound: { run: ctx => { const c = ctx.card; if (!c || c.zone !== 'exile' || !c.rebound) return; ctx.st.cards[c.iid].rebound = false; if (ctx.may(`Rebound: cast ${ctx.name(c.iid)} from exile without paying its mana cost?`)) ctx.castFree(c.iid); else { ctx.toGraveyard(c); ctx.log(`${ctx.name(c.iid)} goes to the graveyard`); } } },
+  jobSelect: { run: ctx => { const eq = ctx.card; const [hero] = ctx.token('Hero'); if (hero && eq && eq.zone === 'battlefield') { ctx.st.cards[eq.iid].attachedTo = hero; ctx.log(`${ctx.name(eq.iid)} is attached to the Hero`); } } },
+});
+const lostLifeThisTurn = (ctx, p) => (ctx.st.lifeLost?.[p] || 0) > 0;
+const isNoncreatureSpell = (ctx, s) => s && !ctx.type(ctx.c(s.iid), 'Creature');
+function castFromGraveyardExile(ctx, c) { ctx.st.cards[c.iid].exileOnResolve = true; ctx.castFree(c.iid); }
+function copyTokenOf(ctx, c, n = 1, ctrl) { if (c.token && c.token !== 'copy' && !c.copyOf) return ctx.tokenById(c.token, n, { ctrl }); return ctx.copyToken(c.copyOf || c.name, n, ctrl); }
+
+// ================================================================ Scions & Spellcraft
+card("Y'shtola, Night's Blessed", {
+  endStep: { cond: ctx => Object.values(ctx.st.lifeLost || {}).some(v => v >= 4), run: ctx => ctx.draw(ctx.me, 1) },
+  castNoncreature: { run: ctx => { for (const o of ctx.opps) ctx.damage(o, 2); ctx.gainLife(ctx.me, 2); } },
+});
+card("G'raha Tia, Scion Reborn", {
+  castNoncreature: { run: ctx => { const x = ctx.data.mv || 0; if (x > ctx.st.players[ctx.me].life) { ctx.log(`Not enough life to pay ${x}`); return; } if (!ctx.may(`Throw Wide the Gates: pay ${x} life to create a Hero token with ${x} +1/+1 counters?`)) return; ctx.loseLife(ctx.me, x); const [h] = ctx.token('Hero'); if (h && x) ctx.addCounters(h, '+1/+1', x); } },
+});
+card('Champions from Beyond', {
+  etb: { run: ctx => { if (ctx.x > 0) ctx.token('Hero', ctx.x); } },
+  youAttack: [
+    { match: /four or more/, trigIf: ctx => (ctx.data.attackers || []).length >= 4, run: ctx => { ctx.scry(2); ctx.draw(ctx.me, 1); } },
+    { match: /eight or more/, trigIf: ctx => (ctx.data.attackers || []).length >= 8, run: ctx => { for (const i of ctx.data.attackers || []) ctx.pump(i, 4, 4); } },
+  ],
+});
+card('Summon: Good King Mog XII', {
+  saga1: { run: ctx => ctx.token('Moogle', 2) },
+  saga2: { run: ctx => mogTurn(ctx) }, saga3: { run: ctx => mogTurn(ctx) },
+  saga4: { run: ctx => { for (const c of ctx.creatures(c => ctx.mine(c) && c.iid !== ctx.src && /Moogle/.test(ctx.def(c).type || ''))) ctx.addCounters(c, '+1/+1', 2); } },
+  mogCopy: { run: ctx => { const opts = ctx.bf(c => ctx.mine(c) && c.token && !/Saga/.test(ctx.def(c).type || '')).map(c => c.iid); const t = ctx.chooseOne({ prompt: 'Copy which non-Saga token you control?', options: opts }); if (t) copyTokenOf(ctx, ctx.c(t)); } },
+});
+function mogTurn(ctx) { const st = ctx.st; st.mogCopy = st.mogCopy || {}; st.mogCopySrc = st.mogCopySrc || {}; st.mogCopy[ctx.me] = st.turn.n; st.mogCopySrc[ctx.me] = ctx.src; ctx.log('This turn, each noncreature spell you cast copies a non-Saga token you control'); }
+card('Tataru Taru', {
+  etb: { targets: [T.player({ ctrl: 'opp', prompt: 'Which opponent may draw a card?' })], run: ctx => { ctx.draw(ctx.me, 1); const t = ctx.t1(0); if (t && ctx.may('Tataru Taru: draw a card?', t.player)) ctx.draw(t.player, 1); } },
+  oppDraw: { run: ctx => ctx.treasure(ctx.me, 1, { tapped: true }) },
+});
+card('Thancred Waters', {
+  etb: { targets: [T.perm({ ctrl: 'you', other: true, where: (ctx, c) => /Legendary/.test(ctx.def(c).type || ''), prompt: 'Which other legendary permanent you control gains indestructible?' })], run: ctx => { const t = ctx.t1(0); if (!t) return; ctx.st.cards[t.iid].mods.push({ whileSrc: ctx.src, whileKw: ['indestructible'] }); ctx.log(`${ctx.name(t.iid)} is indestructible while you control Thancred Waters`); } },
+  castNoncreature: { run: ctx => { if (ctx.card?.zone === 'battlefield') ctx.grant(ctx.card, ['indestructible']); } },
+});
+card('Alphinaud Leveilleur', { castSecond: { run: ctx => ctx.draw(ctx.me, 1) } });
+card("Blue Mage's Cane", {
+  equippedAttack: {
+    optional: true,
+    targets: [T.gy({ where: (ctx, c) => c.owner === ctx.data.defender && (ctx.type(c, 'Instant') || ctx.type(c, 'Sorcery')), prompt: "Exile an instant or sorcery from the defending player's graveyard? (Skip to decline)" })],
+    run: ctx => { const t = ctx.t1(0); if (!t) return; const name = t.name; ctx.exile(t); if (ctx.may(`Cast a copy of ${name} by paying {3}? (Tap the mana yourself.)`)) ctx.castCopy(name); },
+  },
+});
+card('Hermes, Overseer of Elpis', {
+  castNoncreature: { run: ctx => ctx.token('Bird', 1) },
+  youAttack: { trigIf: ctx => (ctx.data.attackers || []).some(i => /Bird/.test(ctx.def(ctx.c(i)).type || '')), run: ctx => ctx.scry(2) },
+});
+const shivasAid = { targets: [T.creature({ prompt: "Shiva's Aid: which creature gets +1/+0 and can't be blocked this turn?" })], run: ctx => { const t = ctx.t1(0); if (!t) return; ctx.pump(t, 1, 0); ctx.grant(t, ['unblockable']); } };
+card('Hraesvelgr of the First Brood', { etb: shivasAid, castNoncreature: shivasAid });
+card('Observed Stasis', {
+  enters: { targets: [T.creature({ ctrl: 'opp', prompt: 'Enchant which creature an opponent controls?' })], aura: true },
+  etb: { run: ctx => { const host = ctx.c(ctx.card?.attachedTo); if (!host) return; if (host.attacking != null || host.blocking) { const st = ctx.st; if (st.combat) { delete st.combat.attackers[host.iid]; delete st.combat.blocks[host.iid]; } st.cards[host.iid].attacking = null; st.cards[host.iid].blocking = null; ctx.log(`${ctx.name(host.iid)} is removed from combat`); } const n = ctx.creatures(c => c.ctrl === host.ctrl && c.tapped).length; ctx.draw(ctx.me, n); } },
+});
+card('Eye of Nidhogg', {
+  enters: { targets: [T.creature({ prompt: 'Enchant which creature? (It becomes a 4/2 flying deathtouch Dragon and is goaded)' })], aura: true, after: ctx => { const h = ctx.c(ctx.card?.attachedTo); if (h) { ctx.st.cards[h.iid].goaded = true; ctx.log(`${ctx.name(h.iid)} is goaded`); } } },
+  toGraveyardSelf: { run: ctx => { const c = ctx.c(ctx.src); if (c && c.zone === 'graveyard') ctx.toHand(c); } },
+});
+card('Fandaniel, Telophoroi Ascian', {
+  castInstantSorcery: { run: ctx => ctx.surveil(1) },
+  endStep: { run: ctx => { const n = ctx.graveyard(ctx.me).filter(i => ctx.type(ctx.c(i), 'Instant') || ctx.type(ctx.c(i), 'Sorcery')).length; for (const o of apnap(ctx).filter(p => p !== ctx.me)) { const opts = ctx.creatures(c => c.ctrl === o && !c.token).map(c => c.iid); const pick = opts.length ? ctx.chooseCards({ who: o, prompt: `Fandaniel: sacrifice a nontoken creature, or lose ${2 * n} life`, options: opts, min: 0, max: 1, always: true }) : []; if (pick.length) ctx.sacrifice(pick[0]); else ctx.loseLife(o, 2 * n); } } },
+});
+card("Astrologian's Planisphere", { equippedCast: { run: ctx => { const c = ctx.c(ctx.data.subject); if (c && ctx.isCreature(c)) ctx.addCounters(c, '+1/+1', 1); } } });
+card("Reaper's Scythe", { endStep: { run: ctx => { const n = ctx.st.players.map((_, i) => i).filter(p => lostLifeThisTurn(ctx, p)).length; if (n && ctx.card?.zone === 'battlefield') ctx.addCounters(ctx.card, 'soul', n); } } });
+card('Transpose', { spell: { run: ctx => { ctx.draw(ctx.me, 1); const d = ctx.chooseOne({ prompt: 'Discard a card', options: ctx.hand(), private: true }); if (d) ctx.discard(ctx.me, [d]); ctx.loseLife(ctx.me, 1); if (ctx.it.from === 'hand') ctx.token('Wizard', 1); } } });
+card('Wizard', { castNoncreature: { run: ctx => { for (const o of ctx.opps) ctx.damage(o, 1); } } });
+const ardbert = kw => ({ run: ctx => { for (const c of ctx.creatures(c => ctx.mine(c) && /Legendary/.test(ctx.def(c).type || ''))) { ctx.addCounters(c, '+1/+1', 1); ctx.grant(c, [kw]); } } });
+card('Ardbert, Warrior of Darkness', { castWhite: ardbert('vigilance'), castBlack: ardbert('menace') });
+card('Emet-Selch of the Third Seat', {
+  oppLoseLife: {
+    optional: true,
+    cond: ctx => (ctx.st.once?.['emet:' + ctx.src]) !== ctx.st.turn.n,
+    targets: [T.gy({ owner: 'you', where: (ctx, c) => ctx.type(c, 'Instant') || ctx.type(c, 'Sorcery'), prompt: 'Cast which instant or sorcery from your graveyard? (Skip to decline)' })],
+    run: ctx => { const t = ctx.t1(0); if (!t) return; ctx.st.once = ctx.st.once || {}; ctx.st.once['emet:' + ctx.src] = ctx.st.turn.n; ctx.st.cards[t.iid].exileOnResolve = true; ctx.log(`Cast ${ctx.name(t.iid)} from your graveyard now (graveyard → Cast it…). It costs {2} less and is exiled afterward.`); },
+  },
+});
+card('Estinien Varlineau', {
+  castNoncreature: { run: ctx => { const c = ctx.card; if (c?.zone !== 'battlefield') return; ctx.addCounters(c, '+1/+1', 1); ctx.grant(c, ['flying']); } },
+  main2: { run: ctx => { const x = new Set((ctx.st.hitsThisTurn || []).filter(h => (h.src === ctx.src || h.dragon) && h.p !== ctx.me).map(h => h.p)).size; if (!x) { ctx.log('No opponent was dealt combat damage by Estinien or a Dragon'); return; } ctx.draw(ctx.me, x); ctx.loseLife(ctx.me, x); } },
+});
+card("Hildibrand Manderville // Gentleman's Rise", {
+  dies: { run: ctx => { const c = ctx.c(ctx.src); if (c && c.zone === 'graveyard') { ctx.st.cards[c.iid].adventureUntil = ctx.st.turn.n; ctx.log("You may cast Gentleman's Rise from your graveyard until the end of your next turn (graveyard → Cast it…)"); } } },
+  adventure: { run: ctx => ctx.token('Zombie', 1) },
+});
+card('Krile Baldesion', {
+  castNoncreature: {
+    optional: true,
+    cond: ctx => (ctx.st.once?.['krile:' + ctx.src]) !== ctx.st.turn.n,
+    targets: ctx => [T.gy({ owner: 'you', where: (c2, c) => c2.type(c, 'Creature') && c2.mv(c) === (ctx.data.mv || 0), prompt: `Return a creature card with mana value ${ctx.data.mv || 0} from your graveyard to your hand? (Skip to decline)` })],
+    run: ctx => { const t = ctx.t1(0); if (!t) return; ctx.st.once = ctx.st.once || {}; ctx.st.once['krile:' + ctx.src] = ctx.st.turn.n; ctx.toHand(t); },
+  },
+});
+card('Papalymo Totolymo', {
+  castNoncreature: { run: ctx => { for (const o of ctx.opps) ctx.damage(o, 1); ctx.gainLife(ctx.me, 1); } },
+  act: [{ match: /Sacrifice Papalymo/, run: ctx => { for (const o of apnap(ctx).filter(p => p !== ctx.me && lostLifeThisTurn(ctx, p))) { const cs = ctx.creatures(c => c.ctrl === o); if (!cs.length) continue; const max = Math.max(...cs.map(c => ctx.power(c))); const top = cs.filter(c => ctx.power(c) === max).map(c => c.iid); const pick = ctx.chooseOne({ who: o, prompt: 'Sacrifice one of your creatures with the greatest power', options: top }); if (pick) ctx.sacrifice(pick); } } }],
+});
+card('Urianger Augurelt', {
+  fromExile: { run: ctx => ctx.gainLife(ctx.me, 2) },
+  act: [
+    { match: /Look at the top card/, run: ctx => { const lib = ctx.st.z[ctx.me].library; if (!lib.length) return; const top = lib[lib.length - 1]; if (ctx.chooseCards({ prompt: 'Draw Arcanum: exile the top card face down? (Choose it to exile, None to leave it)', options: [top], min: 0, max: 1, private: true, always: true, zone: 'library' }).length) { ctx.exile(top, { faceDown: true, quiet: true }); ctx.st.cards[top].urianger = ctx.src; ctx.log(`${ctx.pname(ctx.me)} exiles the top card face down with Urianger`); } } },
+    { match: /Until end of turn, you may play cards exiled/, run: ctx => { ctx.st.uriangerPlay = ctx.st.uriangerPlay || {}; ctx.st.uriangerPlay[ctx.me] = ctx.st.turn.n; ctx.log('This turn you may play the cards exiled with Urianger; spells cost {2} less (exile → Cast it…)'); } },
+  ],
+});
+card("Archaeomancer's Map", {
+  etb: { run: ctx => ctx.search({ filter: c => /Basic/.test(ctx.def(c).type || '') && /Plains/.test(ctx.def(c).type || ''), max: 2, to: 'hand', reveal: true, what: 'up to two basic Plains' }) },
+  oppLandEnters: { cond: ctx => ctx.bf(c => c.ctrl === ctx.data.player && ctx.isLand(c)).length > ctx.bf(c => ctx.mine(c) && ctx.isLand(c)).length, run: ctx => { const opts = ctx.hand().filter(i => ctx.isLand(ctx.c(i))); const p = ctx.chooseCards({ prompt: "Archaeomancer's Map: put a land card from your hand onto the battlefield?", options: opts, min: 0, max: 1, private: true, always: true }); if (p.length) ctx.toBattlefield(p[0]); } },
+});
+card('Authority of the Consuls', { oppCreatureEnters: { run: ctx => ctx.gainLife(ctx.me, 1) } });
+card('Cleansing Nova', { spell: { modes: { list: ['Destroy all creatures', 'Destroy all artifacts and enchantments'] }, run: ctx => { for (const c of ctx.bf(c => ctx.mode[0] === 0 ? ctx.isCreature(c) : (ctx.type(c, 'Artifact') || ctx.type(c, 'Enchantment')))) ctx.destroy(c); } } });
+card('Final Judgment', { spell: { run: ctx => { const cs = ctx.creatures(); for (const c of cs) ctx.exile(c, { quiet: true }); ctx.log(`Final Judgment exiles ${cs.length} creature${cs.length === 1 ? '' : 's'}`); } } });
+card('Archmage Emeritus', { castInstantSorcery: { run: ctx => ctx.draw(ctx.me, 1) } });
+card('Dig Through Time', { spell: { run: ctx => { const lib = ctx.st.z[ctx.me].library; const top = lib.slice(-7).reverse(); const keep = ctx.chooseCards({ prompt: 'Put two of these into your hand (the rest go on the bottom)', options: top, min: Math.min(2, top.length), max: 2, private: true, zone: 'library' }); for (const i of keep) ctx.toHand(i); const rest = top.filter(i => !keep.includes(i)); for (const i of rest) { const k = lib.indexOf(i); if (k >= 0) lib.splice(k, 1); } lib.unshift(...rest); if (rest.length) ctx.log(`${rest.length} cards go to the bottom`); } } });
+card('Rite of Replication', { spell: { targets: [T.creature({ prompt: 'Copy which creature?' })], run: ctx => { const t = ctx.t1(0); if (!t) return; copyTokenOf(ctx, t, ctx.it.kicked ? 5 : 1, ctx.me); } } });
+card('Sublime Epiphany', {
+  spell: {
+    modes: { list: ['Counter target spell', 'Counter target activated or triggered ability', 'Return target nonland permanent to its owner\'s hand', 'Create a token that\'s a copy of target creature you control', 'Target player draws a card'], min: 1, max: 5, prompt: 'Choose one or more' },
+    targets: ctx => ctx.mode.map(m => [T.spell({ prompt: 'Counter which spell?' }), { type: 'stackAbility', min: 1, max: 1, prompt: 'Counter which activated or triggered ability?' }, T.perm({ nonland: true, prompt: 'Return which nonland permanent to its owner\'s hand?' }), T.creature({ ctrl: 'you', prompt: 'Copy which creature you control?' }), T.player({ prompt: 'Which player draws a card?' })][m]),
+    run: ctx => ctx.mode.forEach((m, gi) => { const t = ctx.t1(gi); if (!t) return; if (m === 0) ctx.counterSpell(t); if (m === 1) { const i = ctx.st.stack.findIndex(s => s.id === t.id); if (i >= 0) { ctx.st.stack.splice(i, 1); ctx.log(`${t.src}'s ability is countered`); } } if (m === 2) ctx.bounce(t); if (m === 3) copyTokenOf(ctx, t, 1, ctx.me); if (m === 4) ctx.draw(t.player, 1); }),
+  },
+});
+card('Torrential Gearhulk', { etb: { optional: true, targets: [T.gy({ owner: 'you', where: (ctx, c) => ctx.type(c, 'Instant'), prompt: 'Cast which instant from your graveyard for free? (Skip to decline)' })], run: ctx => { const t = ctx.t1(0); if (t) castFromGraveyardExile(ctx, t); } } });
+card('Crux of Fate', { spell: { modes: { list: ['Destroy all Dragon creatures', 'Destroy all non-Dragon creatures'] }, run: ctx => { const dragon = c => /Dragon/.test(ctx.def(c).type || '') || ctx.bf(e => e.attachedTo === c.iid && ctx.def(e).name === 'Eye of Nidhogg').length > 0; for (const c of ctx.creatures(c => ctx.mode[0] === 0 ? dragon(c) : !dragon(c))) ctx.destroy(c); } } });
+card('Lethal Scheme', { spell: { targets: [T.perm({ types: ['Creature', 'Planeswalker'], prompt: 'Destroy which creature or planeswalker?' })], run: ctx => { const t = ctx.t1(0); if (t) ctx.destroy(t); ctx.log('Convoke: each creature that helped cast it connives (draw, then discard; nonland discard = +1/+1 counter) — do that by hand'); } } });
+card('Murderous Rider // Swift End', {
+  dies: { run: ctx => { const c = ctx.c(ctx.src); if (c && c.zone === 'graveyard') ctx.toLibrary(c, 'bottom'); } },
+  adventure: { targets: [T.perm({ types: ['Creature', 'Planeswalker'], prompt: 'Destroy which creature or planeswalker?' })], run: ctx => { const t = ctx.t1(0); if (t) ctx.destroy(t); ctx.loseLife(ctx.me, 2); } },
+});
+card('Baleful Strix', { etb: { run: ctx => ctx.draw(ctx.me, 1) } });
+card('Vindicate', { spell: { targets: [T.perm({ prompt: 'Destroy which permanent?' })], run: ctx => { const t = ctx.t1(0); if (t) ctx.destroy(t); } } });
+card('Void Rend', { spell: { targets: [T.perm({ nonland: true, prompt: 'Destroy which nonland permanent?' })], run: ctx => { const t = ctx.t1(0); if (t) ctx.destroy(t); } } });
+card('Coveted Jewel', {
+  etb: { run: ctx => ctx.draw(ctx.me, 3) },
+  attackedYou: { cond: () => false },
+  unblockedVsYou: { run: ctx => { const p = ctx.data.attacker; const j = ctx.card; if (j?.zone !== 'battlefield') return; ctx.draw(p, 3); ctx.gainControl(j, p); ctx.untap(j); } },
+});
+card('Tome of Legends', {
+  cmdEntersOrAttacks: { run: ctx => { if (ctx.card?.zone === 'battlefield') ctx.addCounters(ctx.card, 'page', 1); } },
+  act: [{ match: /Remove a page counter/, run: ctx => ctx.draw(ctx.me, 1) }],
+});
+card('White Auracite', { etb: { targets: [T.perm({ ctrl: 'opp', nonland: true, prompt: 'Exile which nonland permanent an opponent controls (until White Auracite leaves)?' })], run: ctx => { const t = ctx.t1(0); if (t && ctx.card?.zone === 'battlefield') ctx.exile(t, { until: ctx.src }); } } });
+card("Sage's Nouliths", { equippedAttack: { targets: [T.creature({ where: (ctx, c) => c.attacking != null, prompt: 'Untap which attacking creature?' })], run: ctx => { const t = ctx.t1(0); if (t) ctx.untap(t); } } });
+card('Circle of Power', { spell: { run: ctx => { ctx.draw(ctx.me, 2); ctx.loseLife(ctx.me, 2); ctx.token('Wizard', 1); for (const c of ctx.creatures(c => ctx.mine(c) && /Wizard/.test(ctx.def(c).type || ''))) { ctx.pump(c, 1, 0, ['lifelink']); } } } });
+card('Cut a Deal', { spell: { run: ctx => { let n = 0; for (const o of apnap(ctx).filter(p => p !== ctx.me)) { const before = ctx.st.z[o].hand.length; ctx.draw(o, 1); if (ctx.st.z[o].hand.length > before) n++; } ctx.draw(ctx.me, n); } } });
+card('Lingering Souls', { spell: { run: ctx => ctx.token('Spirit', 2, { hint: v => (v.colors || []).includes('W') }) } });
+card('Swords to Plowshares', { spell: { targets: [T.creature({ prompt: 'Exile which creature?' })], run: ctx => { const t = ctx.t1(0); if (!t) return; const who = t.ctrl; const pw = ctx.power(t); ctx.exile(t); if (pw > 0) ctx.gainLife(who, pw); } } });
+card('Hypnotic Sprite // Mesmeric Glare', { adventure: { targets: [T.spell({ where: (ctx, s) => ctx.mv(ctx.c(s.iid)) <= 3, prompt: 'Counter which spell with mana value 3 or less?' })], run: ctx => { const t = ctx.t1(0); if (t) ctx.counterSpell(t); } } });
+card('Into the Story', { spell: { run: ctx => ctx.draw(ctx.me, 4) } });
+card('Bastion of Remembrance', { etb: { run: ctx => ctx.token('Human Soldier', 1) }, yourCreatureDies: { run: ctx => { let lost = 0; for (const o of ctx.opps) { ctx.loseLife(o, 1); lost++; } ctx.gainLife(ctx.me, 1); } } });
+card('Exsanguinate', { spell: { run: ctx => { let total = 0; for (const o of ctx.opps) { const before = ctx.st.players[o].life; ctx.loseLife(o, ctx.x); total += before - ctx.st.players[o].life; } ctx.gainLife(ctx.me, total); } } });
+card('Snuff Out', { spell: { targets: [T.creature({ where: (ctx, c) => !(ctx.def(c).colors || []).includes('B'), prompt: 'Destroy which nonblack creature?' })], run: ctx => { const t = ctx.t1(0); if (t) ctx.destroy(t); } } });
+card('Syphon Mind', { spell: { run: ctx => { let n = 0; for (const o of apnap(ctx).filter(p => p !== ctx.me)) { const h = ctx.hand(o); if (!h.length) continue; const d = ctx.chooseOne({ who: o, prompt: 'Syphon Mind: discard a card', options: h, private: true }); if (d) { ctx.discard(o, [d]); n++; } } ctx.draw(ctx.me, n); } } });
+card('Demolition Field', { act: [{ match: /Destroy target nonbasic land/, targets: [T.perm({ ctrl: 'opp', where: (ctx, c) => ctx.isLand(c) && !/Basic/.test(ctx.def(c).type || ''), prompt: 'Destroy which nonbasic land an opponent controls?' })], run: ctx => { const t = ctx.t1(0); if (!t) return; const who = t.ctrl; ctx.destroy(t); if (ctx.may('Search your library for a basic land and put it onto the battlefield?', who)) ctx.search({ who, filter: c => basicLand(ctx, c), to: 'battlefield', what: 'a basic land' }); if (ctx.may('Search your library for a basic land and put it onto the battlefield?')) ctx.search({ filter: c => basicLand(ctx, c), to: 'battlefield', what: 'a basic land' }); } }] });
