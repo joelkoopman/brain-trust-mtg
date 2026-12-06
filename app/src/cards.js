@@ -51,7 +51,7 @@ export function activatedAbilities(d) {
   const out = [];
   for (const raw of lines(d)) {
     const l = raw.replace(/^[A-Z][\w' !—-]* — /, ''); // strip ability words / flavor names
-    const m = l.match(/^((?:\{[^}]+\}|[A-Za-z][^:"]*?)(?:, [^:"]+)*): (.+)$/);
+    const m = l.match(/^((?:(?:\{[^}]+\})+|[A-Za-z][^:"]*?)(?:, [^:"]+)*): (.+)$/);
     if (!m) continue;
     if (/^(Equip|Crew|Ninjutsu|Unearth|Flashback|Blitz|Foretell|Overload|Kicker|Multikicker|Escalate|Mountaincycling|Plainscycling|Basic landcycling)/.test(l) && !/^Equip legendary/.test(l)) {
       out.push({ cost: m[1], effect: m[2], text: l, keyword: l.split(/[ —{]/)[0] });
@@ -232,7 +232,7 @@ export function sagaChapters(d) {
     const m = l.match(/^((?:I|II|III|IV|V|VI)(?:, (?:I|II|III|IV|V|VI))*) — (.+)$/);
     if (m) for (const r of m[1].split(', ')) { ch[R[r]] = m[2]; max = Math.max(max, R[r]); }
   }
-  const sm = (d.text || '').match(/Sacrifice after (I|II|III|IV|V|VI)/);
+  const sm = (d.text || '').match(/Sacrifice after (VI|IV|V|III|II|I)\b/);
   return { ch, max: sm ? R[sm[1]] : max };
 }
 
