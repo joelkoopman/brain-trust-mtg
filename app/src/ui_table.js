@@ -374,6 +374,7 @@ function zoneCardMenu(st, c, me) {
     if (!isType(d, 'Land')) items.push({ label: 'Cast it…', primary: true, onClick: () => { closeDialog(); startCast(c); } });
     else items.push({ label: 'Play land', onClick: () => { closeDialog(); playLand(c); } });
     for (const ab of activatedAbilities(d)) if (['Unearth'].includes(ab.keyword) && z === 'graveyard') items.push({ label: `Unearth ${ab.cost}`, onClick: () => { closeDialog(); keywordAbility(c, 'Unearth', ab.cost); } });
+    if (z === 'graveyard' && mineOwner) for (const ab of activatedAbilities(d)) if (!ab.keyword && /from your graveyard/.test(ab.effect || ab.text)) items.push({ label: `Activate: ${ab.cost}`, note: 'return it', onClick: () => { closeDialog(); activate(c, ab); } });
     items.push({ label: 'Return to hand', onClick: () => { closeDialog(); send({ t: 'move', iids: [c.iid], to: 'hand', verb: 'returns to hand:' }); } },
       { label: 'Put onto the battlefield', onClick: () => { closeDialog(); send({ t: 'move', iids: [c.iid], to: 'battlefield', ctrl: me }); } },
       { label: 'Put onto the battlefield tapped', onClick: () => { closeDialog(); send({ t: 'move', iids: [c.iid], to: 'battlefield', ctrl: me, tapped: true }); } });

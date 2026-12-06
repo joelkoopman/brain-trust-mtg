@@ -140,7 +140,7 @@ function Admin() {
   useEffect(() => { net.getSecret('anthropicKey').then(k => setHasKey(!!k)); }, []);
   return html`<main class="records"><h2>Who can sign in</h2>
     <p class="hint">Add your friends' Google account emails. Only these accounts (and yours) can open tables.</p>
-    <div class="row"><input placeholder="friend@gmail.com" value=${email} onInput=${e => setEmail(e.target.value)} /><button class="btn primary" disabled=${!/@/.test(email)} onClick=${() => { net.allow(email.trim(), true); setEmail(''); }}>Add</button></div>
+    <div class="row"><input placeholder="name@example.com" value=${email} onInput=${e => setEmail(e.target.value)} /><button class="btn primary" disabled=${!/@/.test(email)} onClick=${() => { net.allow(email.trim(), true); setEmail(''); }}>Add</button></div>
     <ul class="allow">${list.map(e => html`<li>${e}<button class="btn small ghost" onClick=${() => net.allow(e, false)}>Remove</button></li>`)}</ul>
     <h2>Problem reports</h2>
     <${ReportsList} />

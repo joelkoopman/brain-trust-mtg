@@ -1,5 +1,5 @@
 // Sync layer. Firebase Realtime Database when configured; otherwise a local (single-browser) store for testing.
-import { FIREBASE_CONFIG, ADMIN_EMAIL } from './config.js';
+import { FIREBASE_CONFIG } from './config.js';
 
 export const emailKey = e => (e || '').toLowerCase().replace(/\./g, ',');
 let impl = null;
@@ -28,9 +28,11 @@ async function firebaseImpl() {
       return A.onAuthStateChanged(auth, async u => {
         if (!u) { user = null; cb(null); return; }
         user = { uid: u.uid, name: (u.displayName || u.email || 'Player').split(' ')[0], fullName: u.displayName, email: u.email, photo: u.photoURL };
-        let allowed = false;
-        try { allowed = (await D.get(R('allowed/' + emailKey(u.email)))).val() === true || (u.email || '').toLowerCase() === ADMIN_EMAIL; } catch { allowed = false; }
-        user.allowed = allowed; user.admin = (u.email || '').toLowerCase() === ADMIN_EMAIL;
+        // The database rules decide who is the admin (only the admin may read the whole allowlist) and who may play.
+        let admin = false, allowed = false;
+        try { await D.get(R('allowed')); admin = true; } catch { admin = false; }
+        try { allowed = admin || (await D.get(R('allowed/' + emailKey(u.email)))).val() === true; } catch { allowed = admin; }
+        user.allowed = allowed; user.admin = admin;
         if (allowed) { try { const pr = (await D.get(R('users/' + u.uid))).val(); if (pr?.name) user.name = pr.name; await D.update(R('users/' + u.uid), { email: u.email, name: user.name }); } catch { } }
         cb(user);
       });

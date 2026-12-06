@@ -49,6 +49,7 @@ export function prepareSpell(st, item, c) {
   if (S[key].onCast) safe(() => S[key].onCast(baseCtx(st, item)));
   autoAnnounce(st, item);
 }
+export function actIsScripted(name, text) { const S = SCRIPTS[name]; return !!(S && S.act && S.act.some(x => x.match.test(text || ''))); }
 export function prepareActivated(st, item, c, a) {
   const name = def(c).name; const S = SCRIPTS[name]; if (!S || !S.act) return;
   const i = S.act.findIndex(x => x.match.test(a.text || ''));
@@ -70,7 +71,7 @@ export function announceNeed(st, it) {
   const s = getScript(it); if (!s) return null;
   const ctx = baseCtx(st, it);
   if (s.modes && it.mode == null) return { step: 'mode', who: it.ctrl, spec: modeSpec(ctx, s) };
-  if (s.cost && !it.costPaid) { const spec = s.cost.spec(ctx); if (spec) return { step: 'cost', who: it.ctrl, spec }; }
+  if (s.cost && !it.costPaid) { const spec = s.cost.auto ? { type: 'auto' } : s.cost.spec(ctx); if (spec) return { step: 'cost', who: it.ctrl, spec }; }
   if (it.tg == null) {
     const groups = targetGroups(ctx, s);
     if (groups.length) return { step: 'targets', who: it.ctrl, spec: { type: 'targets', groups: groups.map(g => ({ prompt: g.prompt, min: g.min ?? 1, max: g.max ?? 1, distinct: g.distinct, options: legal(st, it, g) })), optional: !!s.optional } };
@@ -86,6 +87,7 @@ export function pendingAnnounce(st) {
 function autoAnnounce(st, it) {
   for (let g = 0; g < 4; g++) {
     const need = announceNeed(st, it); if (!need) return;
+    if (need.step === 'cost' && need.spec.type === 'auto') { const s0 = getScript(it); safe(() => s0.cost.auto(baseCtx(st, it))); it.costPaid = true; continue; }
     if (need.step === 'cost' && need.spec.type === 'cards' && need.spec.min > need.spec.options.length) { it.costPaid = true; it.costUnpaid = true; E.log(st, it.ctrl, `${shortName(it.label || it.src)}: there's nothing to pay its cost with`, { auto: true }); continue; }
     if (need.step === 'targets') {
       const sc0 = getScript(it); if (sc0 && sc0.optional && need.spec.groups.some(gr => gr.options.length)) return; // "you may": let the player decide
@@ -98,11 +100,26 @@ function autoAnnounce(st, it) {
     return;
   }
 }
+// Ward: targeting an opponent's warded permanent triggers "counter it unless that player pays".
+export function wardOf(st, c) {
+  if (!c || c.zone !== 'battlefield') return 0;
+  const m = (def(c).text || '').match(/^Ward \{(\d+)\}/m); let n = m ? +m[1] : 0;
+  if (isType(def(c), 'Artifact') && st.bf.some(a => { const e = C(st, a); return e && e.iid !== c.iid && e.ctrl === c.ctrl && def(e).name === 'Bronze Guardian'; })) n = Math.max(n, 2);
+  return n;
+}
+function wardCheck(st, it) {
+  for (const t of it.targets || []) {
+    if (t.kind !== 'card') continue; const c = C(st, t.id); const n = wardOf(st, c);
+    if (!n || c.ctrl === it.ctrl) continue;
+    E.pushTrigger(st, c, `Ward {${n}} — counter ${shortName(it.label || it.src)} unless ${E.pname(st, it.ctrl)} pays {${n}}.`, `targeted by ${E.pname(st, it.ctrl)}`, { sc: { card: '__generic', key: 'ward' }, data: { itemId: it.id, n, payer: it.ctrl } });
+  }
+}
 function setTargets(st, it, tg) {
   it.tg = tg.map(group => group.map(t => ({ ...t, zc: t.kind === 'card' ? E.getCard(st, t.id)?.zc : undefined })));
   it.targets = it.tg.flat();
   if (it.kind === 'ability' && !it.equip) { const ids = it.targets.filter(t => t.kind === 'card').map(t => t.id); if (ids.length) E.noteTargeted(st, it.ctrl, ids); }
   if (it.targets.length) E.log(st, it.ctrl, `${shortName(it.label || it.src)} targets ${it.targets.map(t => tname(st, t)).join(', ')}`, { auto: true });
+  wardCheck(st, it);
 }
 export function announce(st, a) {
   const it = st.stack.find(x => x.id === a.id); if (!it) return;
@@ -261,6 +278,7 @@ function baseCtx(st, it) {
     graveyard: p => st.z[p ?? it.ctrl].graveyard.slice(),
     pname: p => E.pname(st, p),
     // paying special costs while announcing
+    millCost: (n = 1) => E.mill(st, it.ctrl, n),
     sacrificeCost: iid => { E.log(st, it.ctrl, `${E.pname(st, it.ctrl)} sacrifices ${shortName(E.cname(st, iid))}`, { auto: true }); E.move(st, iid, 'graveyard'); },
     discardCost: iid => { E.log(st, it.ctrl, `${E.pname(st, it.ctrl)} discards ${shortName(E.cname(st, iid))}`, { auto: true }); E.move(st, iid, 'graveyard'); },
     exileCost: iid => { E.log(st, it.ctrl, `${E.pname(st, it.ctrl)} exiles ${shortName(E.cname(st, iid))}`, { auto: true }); E.move(st, iid, 'exile'); },
