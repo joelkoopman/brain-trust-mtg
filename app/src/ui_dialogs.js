@@ -53,7 +53,7 @@ export function CastDialog({ iid, opts, sel: sel0 }) {
   const total = cost.generic + cost.W + cost.U + cost.B + cost.R + cost.G + cost.C + cost.X * x + extra;
   const doCast = (withPay) => {
     closeDialog();
-    const a = { t: 'cast', iid, x: cost.X ? x : undefined, face: o.face, alt: o.alt, pay: withPay ? pay : undefined, extraCounters: multikick && kicks ? { charge: kicks } : undefined };
+    const a = { t: 'cast', iid, x: cost.X ? x : undefined, face: o.face, alt: o.alt, pay: withPay ? pay : undefined, extraCounters: multikick && kicks ? { charge: kicks } : undefined, kicked: o.key === 'kicked' ? true : undefined };
     if (targets.length) a.target = targets[0].kind === 'card' ? targets[0].id : undefined, a.targets = targets;
     send(a); blip('card');
   };
@@ -109,9 +109,10 @@ export async function activate(c, ab) {
   let extraNote = /Discard|Exile .* from your graveyard|Tap an untapped|Return an unblocked|Mill a card/.test(costStr) ? 'Handle the non-mana part of the cost by hand.' : '';
   const base = { t: 'activate', iid: c.iid, text: ab.text, tap: /\{T\}/.test(costStr), sacrifice: sacSelf, removeCounter: removeCtr };
   if (ab.keyword === 'Equip') {
-    const r = await pick({ prompt: `Equip ${shortName(d.name)} to which creature?`, filter: (k, id) => k === 'card' && s.cards[id]?.zone === 'battlefield' && E.isCreature(s, s.cards[id]) && s.cards[id].ctrl === p });
+    const legendOnly = /^Equip legendary/.test(ab.text || '');
+    const r = await pick({ prompt: `Equip ${shortName(d.name)} to which ${legendOnly ? 'legendary ' : ''}creature?`, filter: (k, id) => k === 'card' && s.cards[id]?.zone === 'battlefield' && E.isCreature(s, s.cards[id]) && s.cards[id].ctrl === p && (!legendOnly || /Legendary/.test(def(s.cards[id]).type || '')) });
     if (!r?.length) return;
-    const pay = E.autoPay(s, p, pc, 0);
+    const pay = E.autoPay(s, p, E.equipCost(s, p, c, r[0].id, pc), 0);
     return send({ ...base, tap: false, equip: true, target: r[0].id, pay: pay || undefined });
   }
   if (ab.keyword === 'Crew') {

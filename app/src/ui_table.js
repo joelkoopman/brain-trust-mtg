@@ -220,6 +220,7 @@ function Seat({ st, i, me, compact }) {
         <button class="zone" title="Exile" onClick=${() => openZone(st, i, 'exile', me)}>⊘ ${z.exile.length}</button>
       </div>
       ${isMe && Object.values(p.pool || {}).some(v => v) ? html`<div class="pool" title="Mana pool (empties between steps)">${Object.entries(p.pool).filter(([, v]) => v).map(([k, v]) => html`<span>${manaText('{' + k + '}')}×${v}</span>`)}<button class="x" onClick=${() => send({ t: 'clearPool' })}>✕</button></div>` : ''}
+      ${(() => { const ph = Object.values(st.cards).filter(x => x.zone === 'phased' && x.phasedCtrl === i); return ph.length ? html`<div class="pl-tag" title="Phased out until this player's next turn">Phased out: ${ph.map(x => shortName(def(x).name)).join(', ')}</div>` : ''; })()}
       ${p.lost ? html`<div class="pl-out">Out — ${p.why}</div>` : ''}
       <div class="cmdzone" onClick=${e => e.stopPropagation()}>${z.command.map(iid => html`<${Card} st=${st} c=${st.cards[iid]} size="xs" onClick=${(e, c) => onCardClick(e, c, st, me)} label=${(p.tax[iid] ? '+' + 2 * p.tax[iid] : '')} extraClass=${isMe && canPlayNow(st, me, st.cards[iid]) ? 'playable' : ''} />`)}</div>
     </div>

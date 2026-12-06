@@ -183,6 +183,10 @@ export function triggers(d) {
   for (const raw of lines(d)) {
     const l = raw.replace(/^[A-Z][\w' !—-]*? — /, '');
     if (/^Equipped creature .*"Whenever this creature attacks/.test(l)) { add2('equippedAttack', raw); continue; }
+    if (/^Whenever equipped creature dies/.test(l)) { add2('equippedDies', raw); continue; }
+    if (/^Whenever a legendary creature you control enters/.test(l)) { add2('legendaryEnters', raw); continue; }
+    if (/^Whenever an opponent activates an ability of an artifact they control/.test(l)) { add2('oppArtifactAbility', raw); continue; }
+    if (/^Whenever one or more creatures you control become the target of an activated ability/.test(l)) { add2('targetedByActivated', raw); continue; }
     if (!/^(When|Whenever|At the beginning)/.test(l)) continue;
     let m;
     if (new RegExp(`^When(?:ever)? ${self} enters(?: or (?:attacks|dies))?`).test(l)) add('etb', raw);
