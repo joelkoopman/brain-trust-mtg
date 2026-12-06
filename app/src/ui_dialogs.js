@@ -38,13 +38,20 @@ export function CastDialog({ iid, opts, sel: sel0 }) {
   const [x, setX] = useState(0);
   const [kicks, setKicks] = useState(0);
   const [targets, setTargets] = useState([]);
+  const [helpers, setHelpers] = useState([]);
   if (!c) return null;
   const d = def(c); const o = opts.find(o => o.key === sel) || opts[0] || { key: 'normal' };
   const cost = E.spellCost(s, p, c, { face: o.face, alt: o.alt });
   if (o.kicker) { const k = parseCost(o.kicker); for (const kk of ['W', 'U', 'B', 'R', 'G', 'C']) cost[kk] += k[kk]; cost.generic += k.generic; }
   const multikick = /Multikicker \{(\d)\}/.exec(d.text || '');
   const extra = multikick ? kicks * +multikick[1] : 0;
-  const pay = E.autoPay(s, p, cost, x, extra);
+  // convoke, improvise and delve: chosen permanents or graveyard cards pay part of the cost
+  const helpKind = /\bConvoke\b/.test(d.text || '') ? 'convoke' : /\bDelve\b/.test(d.text || '') ? 'delve' : (/\bImprovise\b/.test(d.text || '') || (!isType(d, 'Artifact') && s.bf.some(i => s.cards[i].ctrl === p && def(s.cards[i]).name === 'Inspiring Statuary'))) ? 'improvise' : null;
+  const helperOpts = helpKind === 'convoke' ? s.bf.filter(i => s.cards[i].ctrl === p && E.isCreature(s, s.cards[i]) && !s.cards[i].tapped) : helpKind === 'improvise' ? s.bf.filter(i => s.cards[i].ctrl === p && isType(def(s.cards[i]), 'Artifact') && !s.cards[i].tapped) : helpKind === 'delve' ? s.z[p].graveyard.filter(i => i !== iid) : [];
+  const used = helpers.filter(h => helperOpts.includes(h));
+  for (const h of used) { if (cost.generic > 0) cost.generic--; else if (helpKind === 'convoke') { const col = (def(s.cards[h]).colors || []).find(k => cost[k] > 0); if (col) cost[col]--; } }
+  const sPay = used.length && helpKind !== 'delve' ? { ...s, cards: Object.fromEntries(Object.entries(s.cards).map(([k, v]) => [k, used.includes(k) ? { ...v, tapped: true } : v])) } : s;
+  const pay = E.autoPay(sPay, p, cost, x, extra);
   const face = o.face != null && d.faces ? d.faces[o.face] : null;
   const tl = face ? face.type_line : d.type;
   const instantish = /Instant/.test(tl || '') || /^Flash$/m.test(d.text || '') || (d.kw || []).includes('Flash');
@@ -53,6 +60,7 @@ export function CastDialog({ iid, opts, sel: sel0 }) {
   const total = cost.generic + cost.W + cost.U + cost.B + cost.R + cost.G + cost.C + cost.X * x + extra;
   const doCast = (withPay) => {
     closeDialog();
+    if (used.length) send(helpKind === 'delve' ? { t: 'move', iids: used, to: 'exile', verb: 'exiles (delve)' } : { t: 'tap', iids: used, v: true });
     const a = { t: 'cast', iid, x: cost.X ? x : undefined, face: o.face, alt: o.alt, pay: withPay ? pay : undefined, extraCounters: multikick && kicks ? { charge: kicks } : undefined, kicked: o.key === 'kicked' ? true : undefined };
     if (targets.length) a.target = targets[0].kind === 'card' ? targets[0].id : undefined, a.targets = targets;
     send(a); blip('card');
@@ -73,7 +81,8 @@ export function CastDialog({ iid, opts, sel: sel0 }) {
         ${cost.X ? html`<label class="row">X = <div class="stepper"><button onClick=${() => setX(Math.max(0, x - 1))}>−</button><input type="number" value=${x} onInput=${e => setX(Math.max(0, +e.target.value))} /><button onClick=${() => setX(x + 1)}>+</button></div></label>` : ''}
         ${multikick ? html`<label class="row">Times kicked <div class="stepper"><button onClick=${() => setKicks(Math.max(0, kicks - 1))}>−</button><input type="number" value=${kicks} onInput=${e => setKicks(Math.max(0, +e.target.value))} /><button onClick=${() => setKicks(kicks + 1)}>+</button></div></label>` : ''}
         ${warn ? html`<div class="warn">Normally sorcery speed: your main phase, with an empty stack.</div>` : ''}
-        ${/Convoke|Delve|Improvise|Escalate|additional cost|As an additional cost/.test(d.text || '') ? html`<div class="note">This card has extra or alternative costs (convoke, delve, discard…). Handle those by hand, then cast without auto-pay if needed.</div>` : ''}
+        ${helpKind ? html`<div class="helpers"><div class="note">${helpKind === 'delve' ? 'Delve: click graveyard cards to exile. Each pays {1}.' : helpKind === 'convoke' ? 'Convoke: click creatures to tap. Each pays {1} or one mana of its color.' : 'Improvise: click artifacts to tap. Each pays {1}.'}</div><div class="helper-list">${helperOpts.map(h => html`<button class=${'chip' + (used.includes(h) ? ' on' : '')} onMouseEnter=${e => hover(e, { iid: h, c: s.cards[h], d: def(s.cards[h]) })} onMouseLeave=${() => unhover()} onClick=${() => setHelpers(used.includes(h) ? used.filter(x => x !== h) : [...used, h])}>${shortName(def(s.cards[h]).name)}</button>`)}</div></div>` : ''}
+        ${!helpKind && /Escalate|additional cost|As an additional cost/.test(d.text || '') && !(s.auto && A.cardIsScripted(d.name)) ? html`<div class="note">This card has extra or alternative costs (escalate, discard…). Handle those by hand, then cast without auto-pay if needed.</div>` : ''}
         <div class="paybox">${pay ? html`<div class="pay-ok">Will tap: ${pay.sources.map(sx => html`<span class="chip">${shortName(def(s.cards[sx.iid]).name)}<small>${sx.color}${sx.sacrifice ? ' · sac' : ''}${sx.pain ? ' · 1 dmg' : ''}</small></span>`)}${Object.values(pay.pool || {}).some(v => v) ? html`<span class="chip">mana pool</span>` : ''}${!pay.sources.length && !Object.values(pay.pool || {}).some(v => v) ? 'nothing (free)' : ''}</div>` : html`<div class="warn">Not enough untapped mana sources for this cost.</div>`}</div>
         ${s.auto && A.cardIsScripted(d.name) ? html`<div class="note auto-note">Automatic: after you cast it, the site asks for any modes and targets, then does what the card says.</div>` : html`<div class="targets">${targets.length ? html`Targets: ${targets.map(t => html`<span class="chip">${tgtName(t)}</span>`)}` : ''}<button class="btn small" onClick=${chooseTargets}>${targets.length ? 'Change targets' : 'Choose targets (optional)'}</button></div>`}
         <div class="oracle">${richText(face ? face.oracle_text : d.text)}</div>
@@ -106,7 +115,7 @@ export async function activate(c, ab) {
   const exileSelf = /Exile (this|it)/.test(costStr);
   const removeCtr = (costStr.match(/Remove (?:a|an|one) ([+\-\w\/]+) counter from (?:this|it|[A-Z])/) || [])[1];
   const life = +((costStr.match(/Pay (\d+) life/) || [])[1] || 0);
-  let extraNote = /Discard|Exile .* from your graveyard|Tap an untapped|Return an unblocked|Mill a card/.test(costStr) ? 'Handle the non-mana part of the cost by hand.' : '';
+  let extraNote = !(s.auto && A.actIsScripted(d.name, ab.text)) && /Discard|Exile .* from your graveyard|Tap an untapped|Return an unblocked|Mill a card|Sacrifice a/.test(costStr) ? 'Handle the non-mana part of the cost by hand.' : '';
   const base = { t: 'activate', iid: c.iid, text: ab.text, tap: /\{T\}/.test(costStr), sacrifice: sacSelf, removeCounter: removeCtr };
   if (ab.keyword === 'Equip') {
     const legendOnly = /^Equip legendary/.test(ab.text || '');

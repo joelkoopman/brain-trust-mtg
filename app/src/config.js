@@ -8,5 +8,4 @@ export const FIREBASE_CONFIG = (typeof location !== 'undefined' && /[?&]local=1/
   messagingSenderId: '765853996911',
   appId: '1:765853996911:web:cc67424ebc96a9db9cba9a',
 };
-export const ADMIN_EMAIL = 'joelkoopman@gmail.com';
 export const APP_NAME = 'Brain Trust MTG';

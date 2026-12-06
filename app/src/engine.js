@@ -455,6 +455,7 @@ function declareAttackers(st, a) {
   // attack triggers
   for (const i of ids) { const c = C(st, i); fireCard(st, c, 'attack', undefined, { defender: +atk[i] }); for (const b of st.bf) { const e = C(st, b); if (e.attachedTo === i) for (const tr of triggers(def(e))) if (tr.ev === 'equippedAttack') pushTrigger(st, e, tr, `${shortName(cname(st, i))} attacked`, { data: { subject: i, defender: +atk[i] } }); }
     if (st.auto && c.isCmd) fireAll(st, 'cmdEntersOrAttacks', e => e.ctrl === c.ctrl, `${shortName(cname(st, i))} attacked`, { subject: i }); }
+  if (st.auto && ids.some(i => /\bBird\b/.test(def(C(st, i)).type || ''))) fireAll(st, 'attackBirds', e => e.ctrl === a.p, 'attacked with Birds');
   if (st.auto) { const nOpp = new Set(Object.values(atk).map(Number)).size; for (const i of ids) { const c = C(st, i); if (kwOf(st, c).has('melee')) pushTrigger(st, c, `Melee — this creature gets +1/+1 until end of turn for each opponent you attacked (${nOpp}).`, 'attacked', { sc: { card: '__generic', key: 'melee' }, data: { n: nOpp, subject: i } }); } }
   for (const b of st.bf.slice()) { const e = C(st, b); if (e.ctrl !== a.p) continue; for (const tr of triggers(def(e))) {
     if (tr.ev === 'youAttack') pushTrigger(st, e, tr, 'you attacked', { data: { attackers: ids } });
@@ -647,7 +648,7 @@ export function spellAway(st, it) {
 // ---------------- casting & mana ----------------
 // Avalanche of Sector 7: an opponent activated an ability of an artifact they control (mana abilities included).
 function artifactAbility(st, p, c) {
-  if (!c || c.ctrl !== p || !isType(def(c), 'Artifact')) return;
+  if (!c || c.zone !== 'battlefield' || c.ctrl !== p || !isType(def(c), 'Artifact')) return;
   for (const a of st.bf) { const e = C(st, a); if (e && e.ctrl !== p) for (const tr of triggers(def(e))) if (tr.ev === 'oppArtifactAbility') pushTrigger(st, e, tr, `${pname(st, p)} activated ${shortName(cname(st, c.iid))}`, { data: { player: p, subject: c.iid } }); }
 }
 // Creatures became the target of an activated ability (Professor Hojo), and the first such activation each turn (its cost reduction).

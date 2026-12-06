@@ -27,6 +27,8 @@ for (let gi = +(process.argv[3] || 0); gi < +(process.argv[2] || 12); gi++) {
       // activate a random scripted ability sometimes
       const acts = st.bf.filter(i => st.cards[i].ctrl === p && A.cardIsScripted(def(st.cards[i]).name));
       if (acts.length && R() < 0.5) { const iid = acts[Math.floor(R() * acts.length)]; const c = st.cards[iid]; const { activatedAbilities } = await import('../../app/src/cards.js'); const abs = activatedAbilities(def(c)).filter(a => !a.mana && !a.keyword); if (abs.length) { const ab = abs[Math.floor(R() * abs.length)]; g.act({ t: 'activate', p, iid, text: ab.text, tap: /\{T\}/.test(ab.cost), sacrifice: /Sacrifice this/.test(ab.cost), removeCounter: (ab.cost.match(/Remove (?:a|an|one) ([+\-\w\/]+) counter from (?:this|it)/) || [])[1] }); settle(); } }
+      // equip something sometimes
+      { const eqs = st.bf.filter(i => st.cards[i].ctrl === p && /Equipment/.test(def(st.cards[i]).type || '')); const crs = st.bf.filter(i => st.cards[i].ctrl === p && E.isCreature(st, st.cards[i])); if (eqs.length && crs.length && R() < 0.6) { const { activatedAbilities } = await import('../../app/src/cards.js'); const eq = eqs[Math.floor(R() * eqs.length)]; const ab = activatedAbilities(def(st.cards[eq])).find(a => a.keyword === 'Equip'); if (ab) { g.act({ t: 'activate', p, iid: eq, text: ab.text, tap: false, equip: true, target: crs[Math.floor(R() * crs.length)] }); settle(); } } }
       // combat
       for (let k = 0; k < 8 && st.turn.step !== 'attackers' && !st.over; k++) { settle(); if (st.turn.step !== 'attackers') g.act({ t: 'next', p }); }
       settle();
@@ -35,7 +37,8 @@ for (let gi = +(process.argv[3] || 0); gi < +(process.argv[2] || 12); gi++) {
         for (const i of st.bf) { const c = st.cards[i]; if (c.ctrl === p && E.isCreature(st, c) && !c.tapped && (!c.sick || E.kwOf(st, c).has('haste')) && R() < 0.6 && opps.length) attacks[i] = opps[Math.floor(R() * opps.length)]; }
         g.act({ t: 'declareAttackers', p, attacks }); settle();
       }
-      for (let k = 0; k < 30 && st.turn.active === p && !st.over; k++) { settle(); if (st.turn.step === 'blockers') for (const d of E.defenders(st)) if (!st.combat.blocksDone[d]) g.act({ t: 'declareBlockers', p: d, blocks: {} }); g.act({ t: 'next', p }); }
+      const randomBlocks = d => { const blocks = {}; const atks = Object.keys(st.combat.attackers).filter(i => +st.combat.attackers[i] === d && st.cards[i]?.zone === 'battlefield'); if (!atks.length) return blocks; for (const b of st.bf) { const c = st.cards[b]; if (c.ctrl !== d || !E.isCreature(st, c) || c.tapped || R() > 0.45) continue; const at = atks[Math.floor(R() * atks.length)]; if (!A.blockProblem(st, c, st.cards[at])) blocks[b] = at; } return blocks; };
+      for (let k = 0; k < 30 && st.turn.active === p && !st.over; k++) { settle(); if (st.turn.step === 'blockers') for (const d of E.defenders(st)) if (!st.combat.blocksDone[d]) { g.act({ t: 'declareBlockers', p: d, blocks: randomBlocks(d) }); settle(); } g.act({ t: 'next', p }); }
     }
   } catch (e) { problems++; console.log(`game ${gi}: EXCEPTION ${e.stack.split('\n').slice(0, 4).join(' | ')}`); }
   autoLogs += st.log.filter(l => l.auto).length; trigRes += st.log.filter(l => /: trigger resolves|: ability resolves/.test(l.msg)).length; decisions += g.actions.filter(a => a.t === 'choose' || a.t === 'announce').length;

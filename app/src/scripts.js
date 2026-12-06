@@ -633,7 +633,8 @@ card('Mog, Moogle Warrior', {
 });
 card('Setzer, Wandering Gambler', {
   etb: { run: ctx => ctx.token('The Blackjack', 1) },
-  yourCombatDamage: { run: ctx => { const win = ctx.random(2) === 0; ctx.log(`${ctx.pname(ctx.me)} flips a coin: ${win ? 'wins' : 'loses'}`); if (win) ctx.treasure(ctx.me, 2, { tapped: true }); } },
+  yourCombatDamage: { run: ctx => { const win = ctx.random(2) === 0; ctx.log(`${ctx.pname(ctx.me)} flips a coin: ${win ? 'wins' : 'loses'}`); if (win) ctx.reflexive('coinWin', {}, 'Whenever you win a coin flip, create two tapped Treasure tokens.'); } },
+  coinWin: { run: ctx => ctx.treasure(ctx.me, 2, { tapped: true }) },
 });
 const sunTitan = { optional: true, targets: [T.gy({ owner: 'you', where: (ctx, c) => isPermCard(ctx, c) && ctx.mv(c) <= 3, prompt: 'Return a permanent card with mana value 3 or less from your graveyard? (Skip to decline)' })], run: ctx => reanimate(ctx, ctx.t1(0)) };
 card('Sun Titan', { etb: sunTitan, attack: sunTitan });
@@ -780,3 +781,20 @@ card("Explorer's Scope", { equippedAttack: { run: ctx => { const top = topOf(ctx
 card("Hero's Blade", { legendaryEnters: { run: ctx => { const c = ctx.c(ctx.data.subject), b = ctx.card; if (c?.zone === 'battlefield' && b?.zone === 'battlefield' && ctx.may(`Attach Hero's Blade to ${ctx.name(c.iid)}?`)) ctx.attach(b, c); } } });
 card('Mask of Memory', { equippedCombatDamage: { run: ctx => { if (!ctx.may('Mask of Memory: draw two cards, then discard a card?')) return; ctx.draw(ctx.me, 2); const h = ctx.hand(); if (h.length) ctx.discard(ctx.me, [ctx.chooseOne({ prompt: 'Discard a card', options: h, private: true })].filter(Boolean)); } } });
 card('Skullclamp', { equippedDies: { run: ctx => ctx.draw(ctx.me, 2) } });
+
+// ================================================================ cleanup: graveyard abilities, lands, ward, Birds
+SCRIPTS.__generic.ward = { run: ctx => { const sp = ctx.st.stack.find(s => s.id === ctx.data.itemId); if (!sp) { ctx.log('The spell or ability is already gone'); return; } const n = ctx.data.n || 2; if (ctx.may(`Ward: pay {${n}} (tap it yourself), or ${ctx.name(sp.iid) || sp.src} is countered`, sp.ctrl)) { ctx.log(`${ctx.pname(sp.ctrl)} pays the ward cost`); return; } ctx.counterSpell(sp); } };
+SCRIPTS["Interceptor, Shadow's Hound"].youAttack = { trigIf: () => false, run: () => {} };
+SCRIPTS["Interceptor, Shadow's Hound"].youAttackLegend = { trigIf: () => false, run: () => {} };
+SCRIPTS['Hermes, Overseer of Elpis'].attackBirds = { run: ctx => ctx.scry(2) };
+{ const F = SCRIPTS['The Falcon, Airship Restored']; F.act = [{ match: /Return this card from your graveyard/, run: ctx => { const c = ctx.card; if (c && c.zone === 'graveyard') ctx.toBattlefield(c, { tapped: true }); } }]; F.act0 = F.act[0]; }
+{ const S = SCRIPTS['Sephiroth, Fallen Hero']; S.act = [{ match: /Sacrifice a modified creature/,
+  cost: { spec: ctx => { const o = ctx.creatures(c => ctx.mine(c) && ctx.isModified(c)).map(c => c.iid); return { type: 'cards', prompt: 'Sacrifice a modified creature (the cost)', options: o, min: 1, max: 1 }; }, pay: (ctx, v) => { const i = (Array.isArray(v) ? v : [])[0]; if (!ctx.c(i) || ctx.c(i).zone !== 'battlefield') return false; ctx.sacrificeCost(i); return true; } },
+  run: ctx => { const c = ctx.card; if (c && c.zone === 'graveyard') ctx.toBattlefield(c, { tapped: true }); } }]; S.act0 = S.act[0]; }
+card('The Warring Triad', { act: [{ match: /Mill a card: Target player adds/, cost: { auto: ctx => ctx.millCost(1) }, targets: [T.player({ prompt: 'Which player adds one mana of any color?' })], run: ctx => { const t = ctx.t1(0); if (!t) return; const col = ctx.pick('Which color of mana?', ['W', 'U', 'B', 'R', 'G'].map(k => ({ v: k, label: '{' + k + '}' }))); const pool = ctx.st.players[t.player].pool; pool[col] = (pool[col] || 0) + 1; ctx.log(`${ctx.pname(t.player)} adds {${col}}`); } }] });
+card("Rogue's Passage", { act: [{ match: /Target creature can't be blocked/, targets: [T.creature({ prompt: "Which creature can't be blocked this turn?" })], run: ctx => { const t = ctx.t1(0); if (t) ctx.grant(t, ['unblockable']); } }] });
+card("Bonders' Enclave", { act: [{ match: /Draw a card/, run: ctx => ctx.draw(ctx.me, 1) }] });
+card("Slayers' Stronghold", { act: [{ match: /Target creature gets \+2\/\+0/, targets: [T.creature({ prompt: 'Which creature gets +2/+0, vigilance and haste?' })], run: ctx => { const t = ctx.t1(0); if (t) ctx.pump(t, 2, 0, ['vigilance', 'haste']); } }] });
+card('Scavenger Grounds', { act: [{ match: /Sacrifice a Desert: Exile all graveyards/,
+  cost: { spec: ctx => { const o = ctx.bf(c => ctx.mine(c) && /Desert/.test(ctx.def(c).type || '')).map(c => c.iid); return { type: 'cards', prompt: 'Sacrifice a Desert (the cost)', options: o, min: 1, max: 1 }; }, pay: (ctx, v) => { const i = (Array.isArray(v) ? v : [])[0]; if (!ctx.c(i) || ctx.c(i).zone !== 'battlefield') return false; ctx.sacrificeCost(i); return true; } },
+  run: ctx => { let n = 0; for (const p of ctx.st.players.map((_, i) => i)) for (const i of ctx.graveyard(p)) { ctx.exile(i, { quiet: true }); n++; } ctx.log(`Scavenger Grounds exiles all graveyards (${n} cards)`); } }] });
