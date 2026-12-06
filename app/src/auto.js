@@ -49,6 +49,14 @@ export function prepareSpell(st, item, c) {
   if (S[key].onCast) safe(() => S[key].onCast(baseCtx(st, item)));
   autoAnnounce(st, item);
 }
+// A trigger that needs nobody's input to start resolving: no targets, modes or special cost. ("You may" questions still stop it.)
+export function isQuick(st, it) {
+  if (!it || it.kind !== 'trigger' || it.manual) return false;
+  if (!it.sc) return !!(it.auto && it.auto.draw);
+  const s = getScript(it); if (!s || s.modes || s.cost || s.optional || s.wait) return false;
+  const groups = safe(() => targetGroups(baseCtx(st, it), s), [{}]);
+  return !groups.length;
+}
 export function actIsScripted(name, text) { const S = SCRIPTS[name]; return !!(S && S.act && S.act.some(x => x.match.test(text || ''))); }
 export function prepareActivated(st, item, c, a) {
   const name = def(c).name; const S = SCRIPTS[name]; if (!S || !S.act) return;

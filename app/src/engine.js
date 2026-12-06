@@ -309,7 +309,7 @@ function setup(st, a) {
     shuffleArr(st.z[i].library, (a.seed + i * 7919) >>> 0);
   });
   st.first = a.first % st.players.length;
-  st.auto = !!a.auto;
+  st.auto = !!a.auto; st.quick = !!(a.auto && a.quick);
   st.players.forEach((p, i) => draw(st, i, 7, true));
   st.phase = 'mulligan';
   log(st, null, `Game set up. ${pname(st, st.first)} goes first. Everyone draws seven.`);
@@ -944,6 +944,13 @@ export function apply(st, a) {
     }
   } catch (e) { log(st, p, `⚠ engine error on ${a.t}: ${e.message}`); console.error(e); }
   if (st.phase === 'play' || st.phase === 'over') sba(st);
+  // Small triggers (no target, mode or cost) resolve right away instead of waiting for everyone's Continue.
+  if (st.quick && st.phase === 'play') for (let g = 0; g < 60; g++) {
+    const top = st.stack[st.stack.length - 1];
+    if (!top || st.over || st.decision || A.pendingAnnounce(st) || !A.isQuick(st, top)) break;
+    try { resolveTop(st); } catch (e) { log(st, p, `⚠ engine error resolving ${top.src}: ${e.message}`); break; }
+    sba(st);
+  }
   return st;
 }
 // Create n tokens by token name (e.g. 'Clue', 'Treasure', 'Spirit') for player p. Returns the new iids.

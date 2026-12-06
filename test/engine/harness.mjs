@@ -11,10 +11,10 @@ cards.setDB(JSON.parse(fs.readFileSync(path.join(here, '../../carddb.json'), 'ut
 export { E, A, cards };
 const { DB, def } = cards;
 
-export function game(decks = ['Counter Blitz', 'Limit Break', 'Revival Trance'], auto = true) {
+export function game(decks = ['Counter Blitz', 'Limit Break', 'Revival Trance'], auto = true, quick = false) {
   const st = E.newState(); const actions = []; let n = 0;
   const act = a => { a.seed = a.seed ?? ((++n) * 7919 + 13); actions.push(a); E.apply(st, a); return st; };
-  act({ t: 'setup', p: 0, seats: decks.map((d, i) => ({ uid: 'u' + i, name: ['Ann', 'Bob', 'Cat', 'Dan'][i], deck: d, commander: DB.decks[d].commander })), seed: 42, first: 0, auto });
+  act({ t: 'setup', p: 0, seats: decks.map((d, i) => ({ uid: 'u' + i, name: ['Ann', 'Bob', 'Cat', 'Dan'][i], deck: d, commander: DB.decks[d].commander })), seed: 42, first: 0, auto, quick });
   decks.forEach((_, i) => act({ t: 'keep', p: i, bottom: [] }));
   // move to main phase 1 of player 0
   act({ t: 'toStep', p: 0, step: 'main1' });

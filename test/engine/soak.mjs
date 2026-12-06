@@ -7,7 +7,7 @@ function rnd(seed) { let a = seed >>> 0; return () => { a = (a + 0x6D2B79F5) | 0
 for (let gi = +(process.argv[3] || 0); gi < +(process.argv[2] || 12); gi++) {
   const R = rnd(1000 + gi);
   const decks = [0, 1, 2].map(k => k === 0 ? decksAll[gi % 4] : decksAll[Math.floor(R() * 4)]);
-  const g = game(decks, true);
+  const g = game(decks, true, process.env.QUICK === '1');
   const st = g.st;
   const answerRandom = (d) => { const v = defaultAnswer(g, d); const s = d.spec;
     if (d.kind === 'resolve' && s.type === 'yesno') return R() < 0.7;
