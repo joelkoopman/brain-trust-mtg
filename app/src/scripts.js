@@ -547,3 +547,137 @@ card('Exsanguinate', { spell: { run: ctx => { let total = 0; for (const o of ctx
 card('Snuff Out', { spell: { targets: [T.creature({ where: (ctx, c) => !(ctx.def(c).colors || []).includes('B'), prompt: 'Destroy which nonblack creature?' })], run: ctx => { const t = ctx.t1(0); if (t) ctx.destroy(t); } } });
 card('Syphon Mind', { spell: { run: ctx => { let n = 0; for (const o of apnap(ctx).filter(p => p !== ctx.me)) { const h = ctx.hand(o); if (!h.length) continue; const d = ctx.chooseOne({ who: o, prompt: 'Syphon Mind: discard a card', options: h, private: true }); if (d) { ctx.discard(o, [d]); n++; } } ctx.draw(ctx.me, n); } } });
 card('Demolition Field', { act: [{ match: /Destroy target nonbasic land/, targets: [T.perm({ ctrl: 'opp', where: (ctx, c) => ctx.isLand(c) && !/Basic/.test(ctx.def(c).type || ''), prompt: 'Destroy which nonbasic land an opponent controls?' })], run: ctx => { const t = ctx.t1(0); if (!t) return; const who = t.ctrl; ctx.destroy(t); if (ctx.may('Search your library for a basic land and put it onto the battlefield?', who)) ctx.search({ who, filter: c => basicLand(ctx, c), to: 'battlefield', what: 'a basic land' }); if (ctx.may('Search your library for a basic land and put it onto the battlefield?')) ctx.search({ filter: c => basicLand(ctx, c), to: 'battlefield', what: 'a basic land' }); } }] });
+
+// ================================================================ Revival Trance
+card('__generic2', {});
+SCRIPTS.__generic.undying = { run: ctx => { const c = ctx.c(ctx.data.subject); if (c && c.zone === 'graveyard') ctx.toBattlefield(c, { ctrl: c.owner, counters: { '+1/+1': 1 } }); } };
+SCRIPTS.__generic.blitzDraw = { run: ctx => ctx.draw(ctx.me, 1) };
+const powerOf = (ctx, c) => { const p = parseInt(ctx.def(c).power); return isNaN(p) ? 0 : p; };
+const gyCreature = (pred = () => true) => (ctx, c) => ctx.type(c, 'Creature') && pred(ctx, c);
+const reanimate = (ctx, c, opts = {}) => { if (c && c.zone === 'graveyard') ctx.toBattlefield(c, { ctrl: opts.ctrl ?? ctx.me, tapped: opts.tapped }); };
+card('Terra, Herald of Hope', {
+  beginCombat: { run: ctx => { ctx.mill(ctx.me, 2); if (ctx.card?.zone === 'battlefield') ctx.grant(ctx.card, ['flying']); } },
+  combatDamagePlayer: { run: ctx => { if (ctx.may('Pay {2} (tap it yourself) to return a creature card with power 3 or less from your graveyard to the battlefield tapped?')) ctx.reflexive('terraReturn', {}, 'Return target creature card with power 3 or less from your graveyard to the battlefield tapped.'); } },
+  terraReturn: { targets: [T.gy({ owner: 'you', where: gyCreature((ctx, c) => powerOf(ctx, c) <= 3), prompt: 'Return which creature card with power 3 or less?' })], run: ctx => reanimate(ctx, ctx.t1(0), { tapped: true }) },
+});
+card('Celes, Rune Knight', {
+  etb: { run: ctx => { const h = ctx.hand(); const d = ctx.chooseCards({ prompt: 'Celes: discard any number of cards (then draw that many plus one)', options: h, min: 0, max: h.length, private: true, always: true }); ctx.discard(ctx.me, d); ctx.draw(ctx.me, d.length + 1); } },
+  creatureEnters: { trigIf: ctx => { const c = ctx.c(ctx.data.subject); if (!c || c.enteredFrom !== 'graveyard') return false; const st = ctx.st; st.once = st.once || {}; const k = 'celes:' + ctx.src; if (st.once[k] === st.seq) return false; st.once[k] = st.seq; return true; }, run: ctx => { for (const c of ctx.creatures(c => ctx.mine(c))) ctx.addCounters(c, '+1/+1', 1); } },
+});
+card('Coin of Fate', {
+  etb: { run: ctx => ctx.surveil(1) },
+  act: [{
+    match: /Exile two creature cards/,
+    cost: { spec: ctx => { const opts = ctx.graveyard().filter(i => ctx.type(ctx.c(i), 'Creature')); return opts.length >= 2 ? { type: 'cards', prompt: 'Exile two creature cards from your graveyard', options: opts, min: 2, max: 2 } : { type: 'cards', prompt: 'You need two creature cards in your graveyard (choose none to stop)', options: opts, min: 0, max: 0 }; }, pay: (ctx, v) => { const ids = (Array.isArray(v) ? v : []).filter(i => ctx.c(i)?.zone === 'graveyard'); if (ids.length !== 2) return ids.length === 0; for (const i of ids) ctx.exileCost(i); return true; } },
+    run: ctx => { const ids = (ctx.it.costInfo || []).filter(i => ctx.c(i)?.zone === 'exile'); if (ids.length !== 2) return; const opp = ctx.opps[0]; const bottom = ctx.chooseOne({ who: opp, prompt: 'Coin of Fate: choose the card that goes to the bottom of their library (the other returns to the battlefield)', options: ids }); const other = ids.find(i => i !== bottom); if (bottom) ctx.toLibrary(bottom, 'bottom'); if (other) ctx.toBattlefield(other, { tapped: true }); ctx.becomeMonarch(ctx.me); },
+  }],
+});
+card('Cyan, Vengeful Samurai', { leaveGraveyard: { run: ctx => { if (ctx.card?.zone === 'battlefield') ctx.addCounters(ctx.card, '+1/+1', 1); } } });
+card('General Leo Cristophe', { etb: { targets: [T.gy({ owner: 'you', min: 0, max: 1, where: gyCreature((ctx, c) => ctx.mv(c) <= 3), prompt: 'Return up to one creature card with mana value 3 or less from your graveyard' })], run: ctx => { reanimate(ctx, ctx.t1(0)); const n = ctx.creatures(c => ctx.mine(c)).length; if (ctx.card?.zone === 'battlefield') ctx.addCounters(ctx.card, '+1/+1', n); } } });
+card('Espers to Magicite', {
+  spell: { run: ctx => { const ex = []; for (const o of ctx.opps) for (const i of ctx.graveyard(o)) { ctx.exile(i, { quiet: true }); ex.push(i); } ctx.log(`Espers to Magicite exiles ${ex.length} cards from opponents' graveyards`); const cr = ex.filter(i => ctx.type(ctx.c(i), 'Creature')); if (cr.length) ctx.reflexive('magicite', { exiled: cr }, "Create a token that's a copy of up to one target creature card exiled this way, except it's an artifact."); } },
+  magicite: { targets: ctx => [{ type: 'card', zone: 'exile', min: 0, max: 1, where: (c2, c) => (ctx.data.exiled || []).includes(c.iid), prompt: 'Copy which exiled creature card (as an artifact)?' }], run: ctx => { const t = ctx.t1(0); if (t) ctx.copyToken(t.name, 1, ctx.me, { type: 'Artifact' }); } },
+});
+card('The Falcon, Airship Restored', {
+  combatDamagePlayer: { run: ctx => { const f = ctx.card; if (f?.zone !== 'battlefield') return; if (ctx.may('Sacrifice The Falcon to return a creature card from your graveyard to the battlefield?')) { ctx.sacrifice(f); ctx.reflexive('falconReturn', {}, 'Return target creature card from your graveyard to the battlefield.'); } } },
+  falconReturn: { targets: [T.gy({ owner: 'you', where: gyCreature(), prompt: 'Return which creature card?' })], run: ctx => reanimate(ctx, ctx.t1(0)) },
+});
+card("Interceptor, Shadow's Hound", { gyAttack: { run: ctx => { const c = ctx.card; if (!c || c.zone !== 'graveyard') return; if (!ctx.may('Pay {2}{B} (tap it yourself) to return Interceptor tapped and attacking?')) return; const ds = ctx.data.defenders || ctx.opps; const d = ds.length > 1 ? ctx.pick('Attacking which player?', ds.map(p => ({ v: p, label: ctx.pname(p) }))) : ds[0]; ctx.toBattlefield(c, { tapped: true }); const st = ctx.st; if (st.combat && d != null) { st.combat.attackers[c.iid] = d; st.cards[c.iid].attacking = d; } } } });
+card('Rejoin the Fight', {
+  spell: { run: ctx => { ctx.mill(ctx.me, 3); const chosen = []; const n = ctx.st.players.length; for (let k = 1; k < n; k++) { const o = (ctx.me + k) % n; if (ctx.st.players[o].lost) continue; const opts = ctx.graveyard().filter(i => ctx.type(ctx.c(i), 'Creature') && !chosen.includes(i)); if (!opts.length) break; const pick = ctx.chooseOne({ who: o, prompt: `Rejoin the Fight: choose a creature card in ${ctx.pname(ctx.me)}'s graveyard to return`, options: opts }); if (pick) chosen.push(pick); } for (const i of chosen) reanimate(ctx, ctx.c(i)); } },
+});
+card('Shadow, Mysterious Assassin', { combatDamagePlayer: { run: ctx => { const opts = ctx.bf(c => ctx.mine(c) && !ctx.isLand(c) && c.iid !== ctx.src).map(c => c.iid); const s = ctx.chooseCards({ prompt: 'Throw: sacrifice another nonland permanent to draw two (each opponent loses life equal to its mana value)?', options: opts, min: 0, max: 1, always: true }); if (!s.length) return; const mv = ctx.mv(ctx.c(s[0])); ctx.sacrifice(s[0]); ctx.draw(ctx.me, 2); for (const o of ctx.opps) ctx.loseLife(o, mv); } } });
+card('Siegfried, Famed Swordsman', { etb: { run: ctx => { ctx.mill(ctx.me, 3); const x = 2 * ctx.graveyard().filter(i => ctx.type(ctx.c(i), 'Creature')).length; if (x && ctx.card?.zone === 'battlefield') ctx.addCounters(ctx.card, '+1/+1', x); } } });
+card('Gau, Feral Youth', {
+  attack: { run: ctx => { if (ctx.card?.zone === 'battlefield') ctx.addCounters(ctx.card, '+1/+1', 1); } },
+  endStep: { cond: ctx => !!ctx.st.leftGy?.[ctx.me], run: ctx => { const p = ctx.card?.zone === 'battlefield' ? ctx.power(ctx.card) : 0; if (p > 0) for (const o of ctx.opps) ctx.damage(o, p); } },
+});
+card('Gogo, Mysterious Mime', {
+  beginCombat: {
+    optional: true,
+    targets: [T.creature({ ctrl: 'you', other: true, prompt: 'Have Gogo copy which other creature you control until end of turn? (Skip to decline)' })],
+    run: ctx => { const t = ctx.t1(0), g = ctx.card; if (!t || g?.zone !== 'battlefield') return; const x = ctx.st.cards[g.iid]; x.origCopyOf = x.copyOf || null; x.copyOf = t.copyOf || (t.token ? t.token : t.name); x.copyExcept = { name: 'Gogo, Mysterious Mime' }; x.copyEot = ctx.st.turn.n; ctx.log(`Gogo becomes a copy of ${ctx.name(t.iid)} until end of turn`); for (const c of [g, t]) ctx.pump(c, 2, 0, ['haste']); ctx.log('Both attack this turn if able'); },
+  },
+});
+card('Snort', {
+  spell: { run: ctx => { const did = []; for (const p of apnap(ctx)) { if (ctx.may('Snort: discard your hand and draw five cards?', p)) { ctx.discard(p, ctx.hand(p)); ctx.draw(p, 5); did.push(p); } } for (const p of did) if (p !== ctx.me) ctx.damage(p, 5); } },
+});
+card('Strago and Relm', {
+  act: [{
+    match: /Target opponent exiles cards/,
+    targets: [T.player({ ctrl: 'opp', prompt: 'Which opponent exiles cards from the top of their library?' })],
+    run: ctx => { const t = ctx.t1(0); if (!t) return; const o = t.player; const lib = ctx.st.z[o].library; let hit = null; const ex = []; while (lib.length) { const id = lib[lib.length - 1]; ctx.exile(id, { quiet: true }); ex.push(id); const c = ctx.c(id); if (ctx.type(c, 'Instant') || ctx.type(c, 'Sorcery') || ctx.type(c, 'Creature')) { hit = id; break; } } ctx.log(`${ctx.pname(o)} exiles ${ex.length} card${ex.length === 1 ? '' : 's'}${hit ? `, ending with ${ctx.name(hit)}` : ''}`); if (!hit) return; if (!ctx.may(`Cast ${ctx.name(hit)} without paying its mana cost?`)) return; if (ctx.type(ctx.c(hit), 'Creature')) ctx.st.cards[hit].grantOnEnter = { kw: ['haste'], sacEot: true }; ctx.castFree(hit); },
+  }],
+});
+card('Summon: Esper Valigarmanda', {
+  saga1: { run: ctx => { for (const p of apnap(ctx)) { const opts = ctx.graveyard(p).filter(i => ctx.type(ctx.c(i), 'Instant') || ctx.type(ctx.c(i), 'Sorcery')); const pick = opts.length ? ctx.chooseOne({ prompt: `Exile an instant or sorcery card from ${ctx.pname(p)}'s graveyard`, options: opts }) : null; if (pick) { ctx.exile(pick); ctx.st.cards[pick].valigarmanda = ctx.src; } } } },
+  saga2: valigarmandaMana(), saga3: valigarmandaMana(), saga4: valigarmandaMana(),
+});
+function valigarmandaMana() { return { run: ctx => { const n = ctx.card?.counters?.lore || 0; const pool = ctx.st.players[ctx.me].pool; pool.R = (pool.R || 0) + n; ctx.log(`Adds {R}×${n}. You may cast an instant or sorcery exiled with Esper Valigarmanda (exile → Cast it…); any mana works`); } }; }
+card('Umaro, Raging Yeti', {
+  beginCombat: {
+    random: 3,
+    text: ctx => ['Other creatures you control get +3/+0 and gain trample until end of turn.', 'Discard your hand, then draw four cards.', 'Umaro deals 5 damage to any target.'][ctx.mode[0]] + ' (chosen at random)',
+    targets: ctx => ctx.mode[0] === 2 ? [T.any({ prompt: 'Umaro deals 5 damage to which target?' })] : [],
+    run: ctx => { const m = ctx.mode[0]; if (m === 0) for (const c of ctx.creatures(c => ctx.mine(c) && c.iid !== ctx.src)) ctx.pump(c, 3, 0, ['trample']); if (m === 1) { ctx.discard(ctx.me, ctx.hand()); ctx.draw(ctx.me, 4); } if (m === 2) { const t = ctx.t1(0); if (t) ctx.damage(t.kind === 'player' ? t.player : t, 5); } },
+  },
+});
+card("Banon, the Returners' Leader", { youAttack: { run: ctx => { if (!ctx.hand().length) return; const d = ctx.chooseCards({ prompt: 'Pay {1} (tap it yourself) and discard a card to draw a card?', options: ctx.hand(), min: 0, max: 1, private: true, always: true }); if (d.length) { ctx.discard(ctx.me, d); ctx.draw(ctx.me, 1); } } } });
+card('Edgar, Master Machinist', { attack: { run: ctx => { const x = Math.max(0, ...ctx.bf(c => ctx.mine(c) && ctx.type(c, 'Artifact')).map(c => ctx.mv(c))); if (x && ctx.card?.zone === 'battlefield') ctx.pump(ctx.card, x, 0); } } });
+card('Kefka, Dancing Mad', {
+  endStep: { run: ctx => { const ex = []; for (const o of ctx.opps) { const gy = ctx.graveyard(o); if (!gy.length) continue; const pick = gy[ctx.random(gy.length)]; ctx.exile(pick); ex.push(pick); } const castable = ex.filter(i => !ctx.isLand(ctx.c(i))); if (!castable.length) return; const cast = ctx.chooseCards({ prompt: 'Kefka: cast any of these without paying their mana costs (each owner loses life equal to its mana value)', options: castable, min: 0, max: castable.length, always: true }); for (const i of cast) { const c = ctx.c(i); const owner = c.owner, mv = ctx.mv(c); ctx.castFree(i); ctx.loseLife(owner, mv); } } },
+});
+card('Locke, Treasure Hunter', { attack: { run: ctx => { let land = false; const milled = []; for (const p of apnap(ctx)) { const lib = ctx.st.z[p].library; if (!lib.length) continue; const top = lib[lib.length - 1]; milled.push(top); if (ctx.isLand(ctx.c(top))) land = true; ctx.mill(p, 1); } if (land) ctx.treasure(ctx.me, 1); for (const i of milled) if (ctx.c(i) && !ctx.isLand(ctx.c(i))) ctx.st.cards[i].lockeTurn = ctx.st.turn.n; ctx.log('Until end of turn you may cast a spell from among the milled cards (graveyard → Cast it…)'); } } });
+card('Mog, Moogle Warrior', {
+  endStep: { run: ctx => { let cr = false, nonCr = false; for (const p of apnap(ctx)) { const h = ctx.hand(p); if (!h.length) continue; const d = ctx.chooseCards({ who: p, prompt: 'Dance: discard a card to draw a card?', options: h, min: 0, max: 1, private: true, always: true }); if (!d.length) continue; if (ctx.type(ctx.c(d[0]), 'Creature')) cr = true; else nonCr = true; ctx.discard(p, d); ctx.draw(p, 1); } if (cr) ctx.token('Moogle', 1); if (nonCr) for (const c of ctx.creatures(c => ctx.mine(c) && /Moogle/.test(ctx.def(c).type || ''))) ctx.addCounters(c, '+1/+1', 1); } },
+});
+card('Setzer, Wandering Gambler', {
+  etb: { run: ctx => ctx.token('The Blackjack', 1) },
+  yourCombatDamage: { run: ctx => { const win = ctx.random(2) === 0; ctx.log(`${ctx.pname(ctx.me)} flips a coin: ${win ? 'wins' : 'loses'}`); if (win) ctx.treasure(ctx.me, 2, { tapped: true }); } },
+});
+const sunTitan = { optional: true, targets: [T.gy({ owner: 'you', where: (ctx, c) => isPermCard(ctx, c) && ctx.mv(c) <= 3, prompt: 'Return a permanent card with mana value 3 or less from your graveyard? (Skip to decline)' })], run: ctx => reanimate(ctx, ctx.t1(0)) };
+card('Sun Titan', { etb: sunTitan, attack: sunTitan });
+card('Tragic Arrogance', {
+  spell: { run: ctx => { const keep = []; for (const p of apnap(ctx)) for (const ty of ['Artifact', 'Creature', 'Enchantment', 'Planeswalker']) { const opts = ctx.bf(c => c.ctrl === p && !ctx.isLand(c) && (ty === 'Creature' ? ctx.isCreature(c) : ctx.type(c, ty)) && !keep.includes(c.iid)).map(c => c.iid); if (!opts.length) continue; const k = ctx.chooseOne({ prompt: `Tragic Arrogance: choose ${ctx.pname(p)}'s ${ty.toLowerCase()} to keep`, options: opts }); if (k) keep.push(k); } for (const c of ctx.bf(c => !ctx.isLand(c) && !keep.includes(c.iid))) ctx.sacrifice(c); } },
+});
+card('Archfiend of Depravity', { endStep: { run: ctx => { const p = ctx.st.turn.active; if (p === ctx.me) return; const cs = ctx.creatures(c => c.ctrl === p).map(c => c.iid); if (cs.length <= 2) return; const keep = ctx.chooseCards({ who: p, prompt: 'Archfiend of Depravity: choose up to two creatures to keep (the rest are sacrificed)', options: cs, min: 0, max: 2, always: true }); for (const i of cs.filter(i => !keep.includes(i))) ctx.sacrifice(i); } } });
+card('Reanimate', { spell: { targets: [T.gy({ where: gyCreature(), prompt: 'Put which creature card onto the battlefield under your control?' })], run: ctx => { const t = ctx.t1(0); if (!t) return; const mv = ctx.mv(t); reanimate(ctx, t); ctx.loseLife(ctx.me, mv); } } });
+card('Rise of the Dark Realms', { spell: { run: ctx => { for (const p of ctx.st.players.map((_, i) => i)) for (const i of ctx.graveyard(p)) if (ctx.type(ctx.c(i), 'Creature')) reanimate(ctx, ctx.c(i)); } } });
+card('Sepulchral Primordial', { etb: { targets: ctx => ctx.opps.map(o => T.gy({ min: 0, max: 1, where: (c2, c) => c.owner === o && c2.type(c, 'Creature'), prompt: `Up to one creature card from ${ctx.pname(o)}'s graveyard` })), run: ctx => { const groups = ctx.it.tg || []; groups.forEach((_, gi) => reanimate(ctx, ctx.t1(gi))); } } });
+card('Combustible Gearhulk', { etb: { targets: [T.player({ ctrl: 'opp', prompt: 'Which opponent decides?' })], run: ctx => { const t = ctx.t1(0); if (!t) return; const o = t.player; if (ctx.may(`Combustible Gearhulk: let ${ctx.pname(ctx.me)} draw three cards? (If not, they mill three and you take damage equal to those cards' total mana value)`, o)) { ctx.draw(ctx.me, 3); return; } const lib = ctx.st.z[ctx.me].library; const top = lib.slice(-3); const total = top.reduce((a, i) => a + ctx.mv(ctx.c(i)), 0); ctx.mill(ctx.me, 3); ctx.damage(o, total); } } });
+card('Flayer of the Hatebound', { fromGyEnters: { targets: [T.any({ prompt: 'That creature deals damage equal to its power to which target?' })], run: ctx => { const src = ctx.c(ctx.data.subject); const t = ctx.t1(0); if (!src || !t || src.zone !== 'battlefield') return; ctx.damage(t.kind === 'player' ? t.player : t, ctx.power(src), src.iid); } } });
+card('Ruin Grinder', { dies: { run: ctx => { for (const p of apnap(ctx)) if (ctx.may('Ruin Grinder: discard your hand and draw seven cards?', p)) { ctx.discard(p, ctx.hand(p)); ctx.draw(p, 7); } } } });
+card('Bedevil', { spell: { targets: [T.perm({ types: ['Artifact', 'Creature', 'Planeswalker'], prompt: 'Destroy which artifact, creature, or planeswalker?' })], run: ctx => { const t = ctx.t1(0); if (t) ctx.destroy(t); } } });
+card('Legions to Ashes', { spell: { targets: [T.perm({ ctrl: 'opp', nonland: true, prompt: 'Exile which nonland permanent an opponent controls (and their tokens with the same name)?' })], run: ctx => { const t = ctx.t1(0); if (!t) return; const n = ctx.def(t).name, o = t.ctrl; const same = ctx.bf(c => c.token && c.ctrl === o && ctx.def(c).name === n && c.iid !== t.iid); ctx.exile(t); for (const c of same) ctx.exile(c, { quiet: true }); if (same.length) ctx.log(`…and ${same.length} token${same.length > 1 ? 's' : ''} named ${n}`); } } });
+card('Priest of Fell Rites', { act: [{ match: /Return target creature card/, targets: [T.gy({ owner: 'you', where: gyCreature(), prompt: 'Return which creature card to the battlefield?' })], run: ctx => reanimate(ctx, ctx.t1(0)) }] });
+card('Ruinous Ultimatum', { spell: { run: ctx => { for (const c of ctx.bf(c => c.ctrl !== ctx.me && !ctx.isLand(c))) ctx.destroy(c); } } });
+card('Key to the City', {
+  act: [{ match: /Discard a card/, cost: { spec: ctx => ({ type: 'cards', prompt: 'Discard a card (the cost)', options: ctx.hand(), min: 1, max: 1, private: true }), pay: (ctx, v) => { const d = (Array.isArray(v) ? v : []).filter(i => ctx.c(i)?.zone === 'hand'); if (!d.length) return false; ctx.discardCost(d[0]); return true; } }, targets: [T.creature({ min: 0, max: 1, prompt: "Up to one creature can't be blocked this turn" })], run: ctx => { const t = ctx.t1(0); if (t) ctx.grant(t, ['unblockable']); } }],
+  untapped: { run: ctx => { if (ctx.may('Key to the City: pay {2} (tap it yourself) to draw a card?')) ctx.draw(ctx.me, 1); } },
+});
+card('Solemn Simulacrum', { etb: { run: ctx => { if (ctx.may('Search your library for a basic land and put it onto the battlefield tapped?')) ctx.search({ filter: c => basicLand(ctx, c), to: 'battlefield', tapped: true, what: 'a basic land' }); } }, dies: { run: ctx => ctx.draw(ctx.me, 1) } });
+card('High Market', { act: [{ match: /Sacrifice a creature/, cost: { spec: ctx => ({ type: 'cards', prompt: 'Sacrifice which creature?', options: ctx.creatures(c => ctx.mine(c)).map(c => c.iid), min: 1, max: 1 }), pay: (ctx, v) => { const i = (Array.isArray(v) ? v : [])[0]; if (!ctx.c(i) || ctx.c(i).zone !== 'battlefield') return false; ctx.sacrificeCost(i); return true; } }, run: ctx => ctx.gainLife(ctx.me, 1) }] });
+card('Phoenix Down', {
+  act: [{ match: /Choose one/, modes: { list: ['Return target creature card with mana value 4 or less from your graveyard to the battlefield tapped', 'Exile target Skeleton, Spirit, or Zombie'] }, targets: ctx => [ctx.mode[0] === 0 ? T.gy({ owner: 'you', where: gyCreature((c2, c) => c2.mv(c) <= 4), prompt: 'Return which creature card?' }) : T.creature({ where: (c2, c) => /Skeleton|Spirit|Zombie/.test(c2.def(c).type || ''), prompt: 'Exile which Skeleton, Spirit, or Zombie?' })], run: ctx => { const t = ctx.t1(0); if (!t) return; if (ctx.mode[0] === 0) reanimate(ctx, t, { tapped: true }); else ctx.exile(t); } }],
+});
+card('Laughing Mad', { spell: { run: ctx => ctx.draw(ctx.me, 2) } });
+card('Angel of the Ruins', { etb: { targets: [T.perm({ types: ['Artifact', 'Enchantment'], min: 0, max: 2, prompt: 'Exile up to two artifacts and/or enchantments' })], run: ctx => { for (const c of ctx.t(0)) ctx.exile(c); } } });
+card('Palace Jailer', {
+  etb: [
+    { match: /become the monarch/, run: ctx => ctx.becomeMonarch(ctx.me) },
+    { match: /exile target creature/, targets: [T.creature({ ctrl: 'opp', prompt: 'Exile which creature an opponent controls (until an opponent becomes the monarch)?' })], run: ctx => { const t = ctx.t1(0); if (!t) return; ctx.exile(t); const c = ctx.c(t.iid); if (c && c.zone === 'exile') ctx.st.cards[t.iid].exiledUntilMonarch = ctx.me; } },
+  ],
+});
+card('Morbid Opportunist', { anyCreatureDies: { run: ctx => ctx.draw(ctx.me, 1) } });
+card("Night's Whisper", { spell: { run: ctx => { ctx.draw(ctx.me, 2); ctx.loseLife(ctx.me, 2); } } });
+card('Pitiless Plunderer', { yourCreatureDies: { run: ctx => ctx.treasure(ctx.me, 1) } });
+card('Stitch Together', { spell: { targets: [T.gy({ owner: 'you', where: gyCreature(), prompt: 'Return which creature card?' })], run: ctx => { const t = ctx.t1(0); if (!t) return; if (ctx.graveyard().length >= 7) reanimate(ctx, t); else ctx.toHand(t); } } });
+const supplier = { run: ctx => ctx.mill(ctx.me, 3) };
+card("Stitcher's Supplier", { etb: supplier, dies: supplier });
+card('Big Score', { spell: { run: ctx => { ctx.draw(ctx.me, 2); ctx.treasure(ctx.me, 2); } } });
+card('Crackling Doom', { spell: { run: ctx => { for (const o of ctx.opps) ctx.damage(o, 2); for (const o of apnap(ctx).filter(p => p !== ctx.me)) { const cs = ctx.creatures(c => c.ctrl === o); if (!cs.length) continue; const max = Math.max(...cs.map(c => ctx.power(c))); const top = cs.filter(c => ctx.power(c) === max).map(c => c.iid); const pick = ctx.chooseOne({ who: o, prompt: 'Crackling Doom: sacrifice one of your creatures with the greatest power', options: top }); if (pick) ctx.sacrifice(pick); } } } });
+card('Mortify', { spell: { targets: [T.perm({ types: ['Creature', 'Enchantment'], prompt: 'Destroy which creature or enchantment?' })], run: ctx => { const t = ctx.t1(0); if (t) ctx.destroy(t); } } });
+card('Meteor Golem', { etb: { targets: [T.perm({ ctrl: 'opp', nonland: true, prompt: 'Destroy which nonland permanent an opponent controls?' })], run: ctx => { const t = ctx.t1(0); if (t) ctx.destroy(t); } } });
+card("Commander's Sphere", { act: [{ match: /Sacrifice this artifact: Draw a card/, run: ctx => ctx.draw(ctx.me, 1) }] });
+card('Mind Stone', { act: [{ match: /Sacrifice this artifact: Draw a card/, run: ctx => ctx.draw(ctx.me, 1) }] });
+card("Wayfarer's Bauble", { act: [{ match: /Sacrifice this artifact: Search/, run: ctx => ctx.search({ filter: c => basicLand(ctx, c), to: 'battlefield', tapped: true, what: 'a basic land' }) }] });

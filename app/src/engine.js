@@ -119,12 +119,17 @@ export function move(st, iid, to, opts = {}) {
   }
   if (from === 'battlefield' && to !== 'battlefield') leaveBattlefield(st, c, st.auto ? asked : to);
   removeFrom(st, c);
+  if (st.auto && from === 'graveyard' && to !== 'graveyard' && !c.token) {
+    st.leftGy = st.leftGy || {}; st.leftGy[c.owner] = true;
+    if (isType(def(c), 'Creature')) for (const b of st.bf.slice()) { const e = C(st, b); if (!e || e.ctrl !== c.owner || e.lastLeaveGy === st.seq) continue; for (const tr of triggers(def(e))) if (tr.ev === 'leaveGraveyard') { e.lastLeaveGy = st.seq; pushTrigger(st, e, tr, `${shortName(def(c).name)} left the graveyard`); } }
+  }
   if (c.token && from === 'battlefield' && to !== 'battlefield') { delete st.cards[iid]; return; }
   if (c.token && to !== 'battlefield' && to !== 'stack') { delete st.cards[iid]; return; }
   c.zone = to; c.revealed = false; c.zc = (c.zc || 0) + 1;
   if (to === 'battlefield') {
-    c.enteredTurn = st.turn.n; c.monstrous = false; c.copyOf = opts.copyOf ?? (c.token ? c.copyOf : null); c.copyExcept = null;
+    c.enteredTurn = st.turn.n; c.monstrous = false; c.copyOf = opts.copyOf ?? (c.token ? c.copyOf : null); c.copyExcept = opts.copyExcept ?? (c.token ? c.copyExcept : null);
     c.ctrl = opts.ctrl ?? c.ctrl ?? c.owner; c.tapped = !!opts.tapped; c.sick = true; c.damage = 0; c.dt = false; c.eot = []; c.mods = c.mods || [];
+    if (st.auto) { c.enteredFrom = opts.enteredFrom ?? from; if (c.grantOnEnter) { c.eot.push({ kw: c.grantOnEnter.kw || [] }); if (c.grantOnEnter.sacEot) c.sacEot = true; c.grantOnEnter = null; } }
     c.faceDown = !!opts.faceDown;
     st.bf.push(iid);
     enterBattlefield(st, c, opts);
@@ -153,6 +158,8 @@ function leaveBattlefield(st, c, to) {
       }
       if (tr.ev === 'anyCreatureDies') pushTrigger(st, e, tr, `${shortName(cname(st, c.iid))} died`, { oncePerTurn: /only once each turn/.test(tr.text), data: subj });
     } }
+    if (st.auto && kwOf(st, c).has('undying') && !(c.counters?.['+1/+1'] > 0)) pushTrigger(st, c, 'Undying — return it to the battlefield with a +1/+1 counter on it.', 'died', { sc: { card: '__generic', key: 'undying' }, data: subj });
+    if (st.auto && c.blitzed) pushTrigger(st, c, 'Blitz — when this creature dies, draw a card.', 'died', { sc: { card: '__generic', key: 'blitzDraw' }, data: subj });
     if (st.auto && c.returnOnDeath === st.turn.n) pushTrigger(st, c, 'When that creature dies this turn, return that card to its owner\'s hand.', 'Together Forever', { sc: { card: 'Together Forever', key: 'delayed' }, data: subj });
   }
   if (hadAny) for (const a of st.bf) { const e = C(st, a); if (e && e.iid !== c.iid && e.ctrl === c.ctrl) for (const tr of triggers(def(e))) if (tr.ev === 'yourPermLeaves' && /had counters|Resourceful/.test(tr.text + def(e).name)) pushTrigger(st, e, tr, `${shortName(cname(st, c.iid))} left with counters: ${fmtCounters(c.counters)}`, { data: subj }); }
@@ -205,6 +212,7 @@ function enterBattlefield(st, c, opts) {
     if (/^Job select/m.test(d.text || '')) pushTrigger(st, c, 'Job select — create a 1/1 colorless Hero creature token, then attach this Equipment to it.', 'entered', { sc: { card: '__generic', key: 'jobSelect' } });
     if (isLand(c)) fireAll(st, 'oppLandEnters', e => e.ctrl !== c.ctrl, `${shortName(d.name)} entered`, { player: c.ctrl, subject: c.iid });
     if (c.isCmd && isCreature(st, c)) fireAll(st, 'cmdEntersOrAttacks', e => e.ctrl === c.ctrl, `${shortName(d.name)} entered`, { subject: c.iid });
+    if (c.enteredFrom === 'graveyard' && isCreature(st, c)) fireAll(st, 'fromGyEnters', e => e.ctrl === c.ctrl, `${shortName(d.name)} entered from the graveyard`, { subject: c.iid });
   }
   const sg = sagaChapters(d); if (sg && c.counters.lore) pushTrigger(st, c, `Chapter ${roman(c.counters.lore)} — ${sg.ch[c.counters.lore] || ''}`, 'Saga', { ev: 'saga' + c.counters.lore });
   const subj = { subject: c.iid, zc: c.zc };
@@ -327,7 +335,7 @@ function beginTurn(st, p) {
   if (st.attackTax && st.attackTax[p]) { delete st.attackTax[p]; log(st, p, `The attack tax on ${pname(st, p)} ends`, { auto: true }); }
   log(st, p, `— Turn ${st.turn.n}: ${pname(st, p)} —`, { turnStart: true });
   // untap
-  for (const a of st.bf) { const c = C(st, a); if (c.ctrl !== p) continue; c.sick = false; if (c.noUntap || !c.tapped) continue; if (c.counters?.stun > 0) { c.counters.stun--; log(st, p, `${shortName(cname(st, a))} stays tapped (stun counter removed)`); continue; } c.tapped = false; }
+  for (const a of st.bf) { const c = C(st, a); if (c.ctrl !== p) continue; c.sick = false; if (c.noUntap || !c.tapped) continue; if (c.counters?.stun > 0) { c.counters.stun--; log(st, p, `${shortName(cname(st, a))} stays tapped (stun counter removed)`); continue; } c.tapped = false; if (st.auto && A.hasScript(def(c).name, 'untapped')) pushTrigger(st, c, 'Whenever this becomes untapped, you may pay {2}. If you do, draw a card.', 'untapped', { ev: 'untapped' }); }
   st.holds = {};
 }
 
@@ -361,7 +369,7 @@ function enterStep(st, step) {
     for (const a of st.bf.slice()) { const e = C(st, a); if (e && e.sacEot) pushTrigger(st, e, 'Sacrifice this creature at the beginning of the next end step.', 'end step', {}); if (e && e.exileEot) pushTrigger(st, e, 'Exile this creature (unearth/blitz).', 'end step'); }
   }
   if (step === 'cleanup') {
-    for (const a of st.bf) { const c = C(st, a); c.damage = 0; c.dt = false; c.eot = []; c.eotBase = null; if (c.animated === 'eot') c.animated = false; }
+    for (const a of st.bf) { const c = C(st, a); c.damage = 0; c.dt = false; c.eot = []; c.eotBase = null; if (c.animated === 'eot') c.animated = false; if (st.auto && c.copyEot) { c.copyOf = c.origCopyOf || null; c.copyExcept = null; c.copyEot = null; c.origCopyOf = null; } }
   }
 }
 
@@ -396,6 +404,10 @@ function nextStep(st) {
 }
 
 // ---------------- combat ----------------
+export function setMonarch(st, p) {
+  st.players.forEach((pl, i) => pl.monarch = i === p);
+  if (st.auto) for (const x of Object.values(st.cards)) if (x.zone === 'exile' && x.exiledUntilMonarch != null && x.exiledUntilMonarch !== p) { x.exiledUntilMonarch = null; st.pendingReturns = (st.pendingReturns || []).concat([x.iid]); }
+}
 export function attackTaxFor(st, d) {
   let n = 0; const src = [];
   if (st.attackTax && st.attackTax[d]) { n += st.attackTax[d].n; src.push(st.attackTax[d].src); }
@@ -426,7 +438,7 @@ function declareAttackers(st, a) {
   } }
   for (const d of new Set(Object.values(atk))) for (const b of st.bf.slice()) { const e = C(st, b); if (e.ctrl === +d) for (const tr of triggers(def(e))) if (tr.ev === 'attackedYou') pushTrigger(st, e, tr, `${pname(st, a.p)} attacked`, { data: { attacker: a.p, defender: +d } }); }
   // Graveyard: Interceptor
-  for (const gi of st.z[a.p].graveyard) { const g = C(st, gi); if (g.name === "Interceptor, Shadow's Hound" && ids.some(i => /Legendary/.test(def(C(st, i)).type || ''))) st.stack.push({ id: 'g' + st.seq + gi, kind: 'trigger', iid: gi, src: g.name, img: def(g).img, ctrl: a.p, text: 'Whenever you attack with one or more legendary creatures, you may pay {2}{B}. If you do, return this card from your graveyard to the battlefield tapped and attacking.', why: 'from your graveyard' }); }
+  for (const gi of st.z[a.p].graveyard.slice()) { const g = C(st, gi); if (st.auto && g.name === "Interceptor, Shadow's Hound" && ids.some(i => /Legendary/.test(def(C(st, i)).type || ''))) { pushTrigger(st, g, 'Whenever you attack with one or more legendary creatures, you may pay {2}{B}. If you do, return this card from your graveyard to the battlefield tapped and attacking.', 'from your graveyard', { sc: { card: "Interceptor, Shadow's Hound", key: 'gyAttack' }, data: { defenders: [...new Set(Object.values(atk).map(Number))] } }); continue; } if (g.name === "Interceptor, Shadow's Hound" && ids.some(i => /Legendary/.test(def(C(st, i)).type || ''))) st.stack.push({ id: 'g' + st.seq + gi, kind: 'trigger', iid: gi, src: g.name, img: def(g).img, ctrl: a.p, text: 'Whenever you attack with one or more legendary creatures, you may pay {2}{B}. If you do, return this card from your graveyard to the battlefield tapped and attacking.', why: 'from your graveyard' }); }
 }
 function declareBlockers(st, a) {
   for (const [b, at] of Object.entries(a.blocks || {})) {
@@ -497,6 +509,7 @@ function combatDamage(st) {
   }
   for (const p in life) gainLife(st, +p, life[p]);
   log(st, st.turn.active, (pass === 'fs' ? 'First-strike damage: ' : 'Combat damage: ') + (lines.join('; ') || 'none'));
+  if (st.auto) { const m = st.players.findIndex(x => x.monarch && !x.lost); const hit = m >= 0 && dmgPl.find(([S, p]) => p === m); if (hit && hit[0].ctrl !== m) { setMonarch(st, hit[0].ctrl); log(st, hit[0].ctrl, `${pname(st, hit[0].ctrl)} becomes the monarch (combat damage)`, { auto: true }); } }
   // combat damage triggers
   for (const [ctrl, hits] of Object.entries(playerHits)) {
     for (const [S, p, n] of hits) {
@@ -591,8 +604,8 @@ export function spellToBattlefield(st, it, extra = {}) {
   const c = C(st, it.iid); if (!c) return; const d = def(c);
   c.zone = 'stack';
   const ec = { ...(it.extraCounters || {}) }; for (const k in extra.counters || {}) ec[k] = (ec[k] || 0) + extra.counters[k];
-  move(st, c.iid, 'battlefield', { ctrl: it.ctrl, x: it.x, extraCounters: ec, copyOf: extra.copyOf });
-  if (it.blitz) { c.sacEot = true; c.eot.push({ kw: ['haste'] }); }
+  move(st, c.iid, 'battlefield', { ctrl: it.ctrl, x: it.x, extraCounters: ec, copyOf: extra.copyOf, enteredFrom: it.from === 'graveyard' ? 'graveyard' : 'stack' });
+  if (it.blitz) { c.sacEot = true; c.eot.push({ kw: ['haste'] }); if (st.auto) c.blitzed = true; }
   if (/Aura/.test(d.type || '') && it.target) { c.attachedTo = it.target; if (st.auto) c.auraChecked = true; }
 }
 export function spellAway(st, it) {
@@ -767,7 +780,7 @@ export function apply(st, a) {
           const pub = !['library', 'hand'].includes(c.zone) || !['library', 'hand'].includes(a.to) || a.reveal;
           if (a.faceDown) hidden++; else if (pub || a.to === 'battlefield' || a.to === 'graveyard' || a.to === 'exile') names.push(cname(st, iid)); else hidden++;
           if (c.zone === 'graveyard' && a.to !== 'graveyard') st.leftGy[c.owner] = true;
-          if (c.zone === 'graveyard' && a.to !== 'graveyard') for (const b of st.bf) { const e = C(st, b); if (e.ctrl === c.owner) for (const tr of triggers(def(e))) if (tr.ev === 'leaveGraveyard' && (!/creature card/.test(tr.text) || isType(def(c), 'Creature'))) pushTrigger(st, e, tr, `${shortName(def(c).name)} left the graveyard`); }
+          if (!st.auto && c.zone === 'graveyard' && a.to !== 'graveyard') for (const b of st.bf) { const e = C(st, b); if (e.ctrl === c.owner) for (const tr of triggers(def(e))) if (tr.ev === 'leaveGraveyard' && (!/creature card/.test(tr.text) || isType(def(c), 'Creature'))) pushTrigger(st, e, tr, `${shortName(def(c).name)} left the graveyard`); }
           if (c.zone === 'battlefield' && a.to === 'graveyard' && a.verb === 'sacrifices' && def(c).name === 'Clue') for (const b of st.bf) { const e = C(st, b); if (e.ctrl === p) for (const tr of triggers(def(e))) if (tr.ev === 'sacClue') pushTrigger(st, e, tr, 'you sacrificed a Clue'); }
           move(st, iid, a.to, { ctrl: a.ctrl ?? (a.to === 'battlefield' ? p : undefined), pos: a.pos, tapped: a.tapped, faceDown: a.faceDown, x: a.x });
           const mc = C(st, iid);
@@ -873,7 +886,7 @@ export function apply(st, a) {
       case 'declareBlockers': if (st.combat && st.turn.step === 'blockers' && !st.combat.blocksDone[p]) declareBlockers(st, a); break;
       case 'markAttack': { const c = C(st, a.iid); if (c && st.combat) { st.combat.attackers[a.iid] = a.d; c.attacking = a.d; log(st, p, `${shortName(cname(st, a.iid))} is attacking ${pname(st, a.d)}`); } break; }
       case 'reorderBlockers': if (st.combat) st.combat.blockOrder[a.attacker] = a.order; break;
-      case 'monarch': st.players.forEach((pl, i) => pl.monarch = i === a.target); log(st, p, `${pname(st, a.target)} becomes the monarch`); break;
+      case 'monarch': setMonarch(st, a.target); log(st, p, `${pname(st, a.target)} becomes the monarch`); break;
       case 'roll': log(st, p, a.sides === 2 ? `${pname(st, p)} flips a coin: ${rng(a.seed)() < .5 ? 'heads' : 'tails'}` : `${pname(st, p)} rolls a d${a.sides}: ${1 + Math.floor(rng(a.seed)() * a.sides)}`, { big: true }); break;
       case 'concede': if (!st.players[p].lost) { playerLoses(st, p, 'conceded'); } break;
       case 'declareWinner': if (!st.over) endGame(st, a.winner, a.winner == null ? 'game called' : 'declared winner'); break;
