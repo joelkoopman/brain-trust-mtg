@@ -65,7 +65,7 @@ export function activatedAbilities(d) {
       continue;
     }
     if (/^(As |When|Whenever|At |If |Each |Choose)/.test(m[1])) continue;
-    out.push({ cost: m[1], effect: m[2], text: l, mana: /^Add /.test(m[2]) && !/Sacrifice another/.test(m[1]) });
+    out.push({ cost: m[1], effect: m[2], text: l, mana: /^Add /.test(m[2]) && !/Sacrifice another|Sacrifice a creature/.test(m[1]) });
   }
   // keyword-only lines like "Equip {2}" / "Crew 2" / "Ninjutsu {1}{R}"
   for (const raw of (d.text || '').split('\n')) {
@@ -88,7 +88,7 @@ export function manaAbilities(d, c) {
     const m = l.match(/^(.*?): Add (.+?)\.(.*)$/);
     if (!m) continue;
     const cost = m[1], what = m[2], rest = m[3] || '';
-    if (/Tap an untapped|Sacrifice another/.test(cost)) continue;
+    if (/Tap an untapped|Sacrifice another|Sacrifice a creature/.test(cost)) continue;
     const ab = { tap: /\{T\}/.test(cost), sacrifice: /Sacrifice/.test(cost), pain: /deals 1 damage to you/.test(rest), mill: /Mill a card/.test(cost), payGeneric: 0, colors: [], amount: 1, text: l };
     const pg = cost.match(/\{(\d)\}/); if (pg) ab.payGeneric = +pg[1];
     if (/one mana of any color in your commander/.test(what)) { ab.identity = true; }
@@ -187,6 +187,9 @@ export function triggers(d) {
     if (/^Whenever equipped creature dies/.test(l)) { add2('equippedDies', raw); continue; }
     if (/^Whenever a legendary creature you control enters/.test(l)) { add2('legendaryEnters', raw); continue; }
     if (/^Whenever this Vehicle becomes crewed/.test(l)) { add2('crewed', raw); continue; }
+    if (/^Whenever one or more tokens you control enter/.test(l)) { add2('tokensEnter', raw); continue; }
+    if (/^Whenever a creature an opponent controls dies/.test(l)) { add2('oppCreatureDies', raw); continue; }
+    if (/^When this creature is put into your graveyard from the battlefield/.test(l)) { add2('toGraveyardSelf', raw); continue; }
     if (/^Whenever a land you control enters from anywhere other than your hand or you cast a spell from anywhere other than your hand/.test(l)) { add2('castNotFromHand', raw); add2('landNotFromHand', raw); continue; }
     if (/^Whenever you cast a spell from anywhere other than your hand, (?:this creature|it) deals/.test(l)) { add2('castNotFromHand', raw); continue; }
     if (/^Whenever another Demon you control enters/.test(l)) { add2('creatureEnters', raw, { other: true }); continue; }
@@ -207,7 +210,7 @@ export function triggers(d) {
     if (/^Whenever an opponent casts their first noncreature spell each turn/.test(l)) { add2('oppFirstNoncreature', raw); continue; }
     if (/^Whenever this creature or another \w+ you control deals combat damage to a player/.test(l)) { add2('yourCombatDamage', raw); continue; }
     if (/^As this (?:artifact|creature|enchantment) enters, choose a (?:creature type|color)/.test(l)) { add2('etb', raw); continue; }
-    if (/^You may have this (?:artifact|creature) enter as a copy of/.test(l)) { add2('etb', raw); continue; }
+    if (/^You may have this (?:artifact|creature) enter(?: tapped)? as a copy of/.test(l)) { add2('etb', raw); continue; }
     if (!/^(When|Whenever|At the beginning)/.test(l)) continue;
     let m;
     if (new RegExp(`^When(?:ever)? ${self} enters(?: or (?:attacks|dies))?`).test(l)) add('etb', raw);
