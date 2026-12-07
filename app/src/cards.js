@@ -65,7 +65,7 @@ export function activatedAbilities(d) {
       continue;
     }
     if (/^(As |When|Whenever|At |If |Each |Choose)/.test(m[1])) continue;
-    out.push({ cost: m[1], effect: m[2], text: l, mana: /^Add /.test(m[2]) });
+    out.push({ cost: m[1], effect: m[2], text: l, mana: /^Add /.test(m[2]) && !/Sacrifice another/.test(m[1]) });
   }
   // keyword-only lines like "Equip {2}" / "Crew 2" / "Ninjutsu {1}{R}"
   for (const raw of (d.text || '').split('\n')) {
@@ -88,7 +88,7 @@ export function manaAbilities(d, c) {
     const m = l.match(/^(.*?): Add (.+?)\.(.*)$/);
     if (!m) continue;
     const cost = m[1], what = m[2], rest = m[3] || '';
-    if (/Tap an untapped/.test(cost)) continue;
+    if (/Tap an untapped|Sacrifice another/.test(cost)) continue;
     const ab = { tap: /\{T\}/.test(cost), sacrifice: /Sacrifice/.test(cost), pain: /deals 1 damage to you/.test(rest), mill: /Mill a card/.test(cost), payGeneric: 0, colors: [], amount: 1, text: l };
     const pg = cost.match(/\{(\d)\}/); if (pg) ab.payGeneric = +pg[1];
     if (/one mana of any color in your commander/.test(what)) { ab.identity = true; }
@@ -156,7 +156,7 @@ export function entersWithCounters(d, x) {
   const out = {};
   for (const l of lines(d)) {
     let m = l.match(/(?:This creature|This artifact|[A-Z][\w' ]+) enters with (a|an|one|two|three|four|five|X) ([+\-\w\/]+) counters? on it/);
-    if (m && !/Each other|another|additional|for each time (?:it was kicked|you.ve cast)/.test(l)) {
+    if (m && !/Each other|another|additional|for each (?:time (?:it was kicked|you.ve cast)|creature that died)/.test(l)) {
       const n = m[1] === 'X' ? x : NUM[m[1]] || 1;
       out[m[2]] = (out[m[2]] || 0) + n;
     }
@@ -186,6 +186,11 @@ export function triggers(d) {
     if (/^Equipped creature .*"Whenever this creature attacks/.test(l)) { add2('equippedAttack', raw); continue; }
     if (/^Whenever equipped creature dies/.test(l)) { add2('equippedDies', raw); continue; }
     if (/^Whenever a legendary creature you control enters/.test(l)) { add2('legendaryEnters', raw); continue; }
+    if (/^Whenever this Vehicle becomes crewed/.test(l)) { add2('crewed', raw); continue; }
+    if (/is put into a graveyard from the battlefield or is put into exile from the battlefield/.test(l) && /^Whenever (?:this creature or another nontoken artifact you control|an artifact)/.test(l)) { add2('artifactLeaves', raw); continue; }
+    if (/^Whenever (?:another nontoken artifact creature or Vehicle you control|an artifact you control) enters/.test(l)) { add2('artifactEnters', raw); continue; }
+    if (/^Whenever you cast an artifact spell/.test(l)) { add2('castArtifact', raw); continue; }
+    if (/^When this creature deals combat damage to a player/.test(l)) { add2('combatDamagePlayer', raw); continue; }
     if (/^Whenever an opponent activates an ability of an artifact they control/.test(l)) { add2('oppArtifactAbility', raw); continue; }
     if (/^Whenever one or more creatures you control become the target of an activated ability/.test(l)) { add2('targetedByActivated', raw); continue; }
     if (/^Whenever a creature you control with a counter on it dies/.test(l)) { add2('yourCreatureDies', raw); continue; }
@@ -196,7 +201,8 @@ export function triggers(d) {
     if (/^Whenever you cast a creature spell with mana value 5 or greater/.test(l)) { add2('castBigCreature', raw); continue; }
     if (/^Whenever an opponent casts their first noncreature spell each turn/.test(l)) { add2('oppFirstNoncreature', raw); continue; }
     if (/^Whenever this creature or another \w+ you control deals combat damage to a player/.test(l)) { add2('yourCombatDamage', raw); continue; }
-    if (/^As this (?:artifact|creature|enchantment) enters, choose a creature type/.test(l)) { add2('etb', raw); continue; }
+    if (/^As this (?:artifact|creature|enchantment) enters, choose a (?:creature type|color)/.test(l)) { add2('etb', raw); continue; }
+    if (/^You may have this (?:artifact|creature) enter as a copy of/.test(l)) { add2('etb', raw); continue; }
     if (!/^(When|Whenever|At the beginning)/.test(l)) continue;
     let m;
     if (new RegExp(`^When(?:ever)? ${self} enters(?: or (?:attacks|dies))?`).test(l)) add('etb', raw);
