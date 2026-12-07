@@ -73,7 +73,7 @@ export function activatedAbilities(d) {
     let m;
     if ((m = l.match(/^Equip( legendary creature)? (\{[^ ]+\})$/))) out.push({ cost: m[2], effect: m[1] ? 'Attach to target legendary creature you control.' : 'Attach to target creature you control.', text: l, keyword: 'Equip', sorcery: true });
     else if ((m = l.match(/^Crew (\d+)$/))) out.push({ cost: 'Tap creatures with total power ' + m[1], effect: 'This Vehicle becomes an artifact creature until end of turn.', text: l, keyword: 'Crew', crew: +m[1] });
-    else if ((m = l.match(/^(Ninjutsu|Unearth|Flashback|Foretell|Mountaincycling|Plainscycling|Basic landcycling|Adapt|Monstrosity) (\{[^ ]+\}|\d+)/))) {
+    else if ((m = l.match(/^(Ninjutsu|Unearth|Flashback|Foretell|Cycling|[A-Z][a-z]*cycling|Basic landcycling|Adapt|Monstrosity) (\{[^ ]+\}|\d+)/))) {
       if (!out.some(a => a.text === l)) out.push({ cost: m[2], effect: m[1], text: l, keyword: m[1] });
     }
   }
@@ -155,12 +155,13 @@ export function entersTapped(d, ctx) {
 export function entersWithCounters(d, x) {
   const out = {};
   for (const l of lines(d)) {
-    let m = l.match(/(?:This creature|[A-Z][\w' ]+) enters with (a|an|one|two|three|four|five|X) ([+\-\w\/]+) counters? on it/);
-    if (m && !/Each other|another|additional/.test(l)) {
+    let m = l.match(/(?:This creature|This artifact|[A-Z][\w' ]+) enters with (a|an|one|two|three|four|five|X) ([+\-\w\/]+) counters? on it/);
+    if (m && !/Each other|another|additional|for each time it was kicked/.test(l)) {
       const n = m[1] === 'X' ? x : NUM[m[1]] || 1;
       out[m[2]] = (out[m[2]] || 0) + n;
     }
   }
+  if ((d.kw || []).includes('Ravenous')) out['+1/+1'] = (out['+1/+1'] || 0) + x;
   if (/^Saga|Saga/.test(d.type || '')) out.lore = (out.lore || 0) + 1;
   return out;
 }

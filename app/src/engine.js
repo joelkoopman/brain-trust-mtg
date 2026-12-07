@@ -635,6 +635,7 @@ export function spellToBattlefield(st, it, extra = {}) {
   const ec = { ...(it.extraCounters || {}) }; for (const k in extra.counters || {}) ec[k] = (ec[k] || 0) + extra.counters[k];
   move(st, c.iid, 'battlefield', { ctrl: it.ctrl, x: it.x, extraCounters: ec, copyOf: extra.copyOf, enteredFrom: it.from === 'graveyard' ? 'graveyard' : 'stack' });
   if (it.blitz) { c.sacEot = true; c.eot.push({ kw: ['haste'] }); if (st.auto) c.blitzed = true; }
+  if (it.squad > 0 && c.zone === 'battlefield') pushTrigger(st, c, `Squad — create ${it.squad} token cop${it.squad > 1 ? 'ies' : 'y'} of this creature.`, 'squad cost paid', st.auto ? { sc: { card: '__generic', key: 'squad' }, data: { subject: c.iid, n: it.squad, name: def(c).name } } : {});
   if (/Aura/.test(d.type || '') && it.target) { c.attachedTo = it.target; if (st.auto) c.auraChecked = true; }
 }
 export function spellAway(st, it) {
@@ -688,7 +689,7 @@ export function castSpell(st, a) {
   removeFrom(st, c); c.zone = 'stack'; c.ctrl = a.p; c.revealed = false; c.faceDown = false;
   const face = a.face != null && d.faces ? d.faces[a.face] : null;
   const label = face ? face.name : d.name;
-  const spItem = { id: 'sp' + st.seq + (a.sfx || ''), kind: 'spell', iid: a.iid, src: d.name, label, img: d.img, ctrl: a.p, from, x: a.x, face: a.face, adventure: a.face === 1 && d.layout === 'adventure', flashback: a.alt === 'flashback', blitz: a.alt === 'blitz', rebound: /Rebound/.test(d.text || '') && from === 'hand' ? true : undefined, target: a.target, targets: a.targets, extraCounters: a.extraCounters, text: face ? face.oracle_text : d.text, kicked: a.kicked || undefined, free: a.free || undefined };
+  const spItem = { id: 'sp' + st.seq + (a.sfx || ''), kind: 'spell', iid: a.iid, src: d.name, label, img: d.img, ctrl: a.p, from, x: a.x, face: a.face, adventure: a.face === 1 && d.layout === 'adventure', flashback: a.alt === 'flashback', blitz: a.alt === 'blitz', rebound: /Rebound/.test(d.text || '') && from === 'hand' ? true : undefined, target: a.target, targets: a.targets, extraCounters: a.extraCounters, text: face ? face.oracle_text : d.text, kicked: a.kicked || undefined, free: a.free || undefined, ...(a.squad ? { squad: a.squad } : {}) };
   const how = a.alt ? ` (${a.alt})` : from !== 'hand' ? ` from ${from === 'command' ? 'the command zone' : 'their ' + from}` : '';
   log(st, a.p, `${pname(st, a.p)} casts ${label}${a.x != null ? ` (X=${a.x})` : ''}${how}`, { card: d.name });
   if (st.auto) {

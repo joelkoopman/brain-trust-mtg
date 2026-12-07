@@ -802,3 +802,4 @@ card('Scavenger Grounds', { act: [{ match: /Sacrifice a Desert: Exile all gravey
 SCRIPTS.__generic.sacEot = { run: ctx => { const c = ctx.c(ctx.data.subject); if (c && c.zone === 'battlefield' && c.zc === ctx.data.zc) ctx.sacrifice(c); } };
 SCRIPTS.__generic.exileEot = { run: ctx => { const c = ctx.c(ctx.data.subject); if (c && c.zone === 'battlefield' && c.zc === ctx.data.zc) ctx.exile(c); } };
 SCRIPTS.__generic.handSize = { run: ctx => { const h = ctx.hand(ctx.me); const n = h.length - 7; if (n <= 0) return; const d = ctx.chooseCards({ prompt: `Discard down to seven: choose ${n} card${n > 1 ? 's' : ''} to discard`, options: h, min: n, max: n, private: true, always: true }); ctx.discard(ctx.me, d); } };
+SCRIPTS.__generic.squad = { run: ctx => { const n = ctx.data.n || 0; if (n > 0) ctx.copyToken(ctx.data.name, n, ctx.me); } };

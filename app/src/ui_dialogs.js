@@ -23,6 +23,7 @@ export function castOptions(c) {
   if (/Blitz/.test(t) && (z === 'hand' || (z === 'graveyard' && /cast this card from your graveyard using its blitz/.test(t)))) opts.push({ key: 'blitz', label: 'Blitz (haste, sacrifice at end step, draw when it dies)', alt: 'blitz' });
   if (/Foretell/.test(t) && z === 'exile' && c.exiledFaceDown) opts.unshift({ key: 'foretell', label: 'Cast foretold card', alt: 'foretell' });
   if (/Overload/.test(t)) opts.push({ key: 'overload', label: 'Overload', alt: 'overload' });
+  if (/^Miracle \{/m.test(t) && z === 'hand') opts.push({ key: 'miracle', label: 'Miracle (first card you drew this turn)', alt: 'miracle' });
   if (/Kicker/.test(t) && !/Multikicker/.test(t)) opts.push({ key: 'kicked', label: 'Cast kicked', kicker: (t.match(/Kicker (\{[^ ]+\})/) || [])[1] });
   return opts;
 }
@@ -44,7 +45,8 @@ export function CastDialog({ iid, opts, sel: sel0 }) {
   const cost = E.spellCost(s, p, c, { face: o.face, alt: o.alt });
   if (o.kicker) { const k = parseCost(o.kicker); for (const kk of ['W', 'U', 'B', 'R', 'G', 'C']) cost[kk] += k[kk]; cost.generic += k.generic; }
   const multikick = /Multikicker \{(\d)\}/.exec(d.text || '');
-  const extra = multikick ? kicks * +multikick[1] : 0;
+  const squadM = c.zone === 'hand' || c.zone === 'command' ? /^Squad \{(\d)\}/m.exec(d.text || '') : null;
+  const extra = (multikick ? kicks * +multikick[1] : 0) + (squadM ? kicks * +squadM[1] : 0);
   // convoke, improvise and delve: chosen permanents or graveyard cards pay part of the cost
   const helpKind = /\bConvoke\b/.test(d.text || '') ? 'convoke' : /\bDelve\b/.test(d.text || '') ? 'delve' : (/\bImprovise\b/.test(d.text || '') || (!isType(d, 'Artifact') && s.bf.some(i => s.cards[i].ctrl === p && def(s.cards[i]).name === 'Inspiring Statuary'))) ? 'improvise' : null;
   const helperOpts = helpKind === 'convoke' ? s.bf.filter(i => s.cards[i].ctrl === p && E.isCreature(s, s.cards[i]) && !s.cards[i].tapped) : helpKind === 'improvise' ? s.bf.filter(i => s.cards[i].ctrl === p && isType(def(s.cards[i]), 'Artifact') && !s.cards[i].tapped) : helpKind === 'delve' ? s.z[p].graveyard.filter(i => i !== iid) : [];
@@ -62,7 +64,7 @@ export function CastDialog({ iid, opts, sel: sel0 }) {
   const doCast = (withPay) => {
     closeDialog();
     if (used.length) send(helpKind === 'delve' ? { t: 'move', iids: used, to: 'exile', verb: 'exiles (delve)' } : { t: 'tap', iids: used, v: true });
-    const a = { t: 'cast', iid, x: cost.X ? x : undefined, face: o.face, alt: o.alt, pay: withPay ? pay : undefined, extraCounters: multikick && kicks ? { charge: kicks } : undefined, kicked: o.key === 'kicked' ? true : undefined };
+    const a = { t: 'cast', iid, x: cost.X ? x : undefined, face: o.face, alt: o.alt, pay: withPay ? pay : undefined, extraCounters: multikick && kicks ? { charge: kicks } : undefined, kicked: o.key === 'kicked' ? true : undefined, squad: squadM && kicks ? kicks : undefined };
     if (targets.length) a.target = targets[0].kind === 'card' ? targets[0].id : undefined, a.targets = targets;
     send(a); blip('card');
   };
@@ -80,6 +82,7 @@ export function CastDialog({ iid, opts, sel: sel0 }) {
         ${opts.length > 1 ? html`<div class="seg">${opts.map(op => html`<button class=${op.key === sel ? 'on' : ''} onClick=${() => setSel(op.key)}>${op.label}</button>`)}</div>` : ''}
         <div class="costline">Cost ${manaText(cost.text)}${o.kicker ? html` + kicker ${manaText(o.kicker)}` : ''}${cost.tax ? html` <span class="tag">+${cost.tax} commander tax</span>` : ''}${total !== parseCost(cost.text).generic + ['W', 'U', 'B', 'R', 'G', 'C'].reduce((a, k) => a + parseCost(cost.text)[k], 0) && !cost.X ? html` <span class="tag">total ${total}</span>` : ''}</div>
         ${cost.X ? html`<label class="row">X = <div class="stepper"><button onClick=${() => setX(Math.max(0, x - 1))}>−</button><input type="number" value=${x} onInput=${e => setX(Math.max(0, +e.target.value))} /><button onClick=${() => setX(x + 1)}>+</button></div></label>` : ''}
+        ${squadM ? html`<label class="row">Squad copies (+{${squadM[1]}} each) <div class="stepper"><button onClick=${() => setKicks(Math.max(0, kicks - 1))}>−</button><input type="number" value=${kicks} onInput=${e => setKicks(Math.max(0, +e.target.value))} /><button onClick=${() => setKicks(kicks + 1)}>+</button></div></label>` : ''}
         ${multikick ? html`<label class="row">Times kicked <div class="stepper"><button onClick=${() => setKicks(Math.max(0, kicks - 1))}>−</button><input type="number" value=${kicks} onInput=${e => setKicks(Math.max(0, +e.target.value))} /><button onClick=${() => setKicks(kicks + 1)}>+</button></div></label>` : ''}
         ${warn ? html`<div class="warn">Normally sorcery speed: your main phase, with an empty stack.</div>` : ''}
         ${tprob ? html`<div class="warn">${tprob} Normally you can't cast it.</div>` : ''}
@@ -132,7 +135,7 @@ export async function activate(c, ab, opts = {}) {
     if (!r?.length) return;
     return send({ ...base, tap: false, crewWith: r.map(x => x.id) });
   }
-  if (['Ninjutsu', 'Unearth', 'Flashback', 'Foretell', 'Mountaincycling', 'Plainscycling', 'Basic landcycling'].includes(ab.keyword)) return keywordAbility(c, ab.keyword, ab.cost);
+  if (['Ninjutsu', 'Unearth', 'Flashback', 'Foretell'].includes(ab.keyword) || /cycling$/i.test(ab.keyword || '')) return keywordAbility(c, ab.keyword, ab.cost);
   const pay = manaPart ? E.autoPay(s, p, pc, pc.X ? 0 : 0) : { sources: [], pool: {} };
   const go = (withPay) => { send({ ...base, pay: withPay && pay ? { ...pay, life } : (life ? { life } : undefined) }); if (exileSelf) send({ t: 'move', iids: [c.iid], to: 'exile', verb: 'exiles' }); };
   if (!pay || pc.X || extraNote) {
@@ -169,10 +172,11 @@ export async function keywordAbility(c, kw, cost) {
     send({ t: 'move', iids: [c.iid], to: 'battlefield', unearth: true, pay: pay || undefined, verb: 'unearths' });
     return;
   }
-  if (/cycling/.test(kw)) {
+  if (/cycling$/i.test(kw)) {
     const pay = E.autoPay(s, p, parseCost(cost), 0);
     await send({ t: 'move', iids: [c.iid], to: 'graveyard', verb: 'cycles', pay: pay || undefined });
-    openSearch(p, kw === 'Mountaincycling' ? 'Mountain' : kw === 'Plainscycling' ? 'Plains' : 'Basic');
+    if (kw === 'Cycling') { await send({ t: 'draw', target: p, n: 1 }); return; }
+    openSearch(p, kw === 'Basic landcycling' ? 'Basic' : kw === 'Landcycling' ? 'Land' : kw.replace(/cycling$/, ''));
     return;
   }
   if (kw === 'Foretell') {

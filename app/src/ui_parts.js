@@ -8,7 +8,8 @@ import * as E from './engine.js';
 export const html = htm.bind(h);
 
 export const SEAT_COLORS = ['#e8b04b', '#5fc4e8', '#d06be0', '#7fd67a'];
-export const DECK_ACCENT = { 'Revival Trance': '#c4467d', 'Limit Break': '#3fbf8f', 'Counter Blitz': '#3fa6e0', 'Scions & Spellcraft': '#c9a34a' };
+export const DECK_ACCENT = { 'Revival Trance': '#c4467d', 'Limit Break': '#3fbf8f', 'Counter Blitz': '#3fa6e0', 'Scions & Spellcraft': '#c9a34a', 'Forces of the Imperium': '#e6dcb8', 'Necron Dynasties': '#9be34f', 'The Ruinous Powers': '#d64541', 'Tyranid Swarm': '#a66bd6' };
+export const deckSeries = d => /^FF/.test(d?.game || '') ? 'Final Fantasy' : (d?.game || 'Other');
 
 // ---------- sound (synthesised, no assets) ----------
 let actx = null;
