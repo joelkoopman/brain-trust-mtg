@@ -156,7 +156,7 @@ export function entersWithCounters(d, x) {
   const out = {};
   for (const l of lines(d)) {
     let m = l.match(/(?:This creature|This artifact|[A-Z][\w' ]+) enters with (a|an|one|two|three|four|five|X) ([+\-\w\/]+) counters? on it/);
-    if (m && !/Each other|another|additional|for each time it was kicked/.test(l)) {
+    if (m && !/Each other|another|additional|for each time (?:it was kicked|you.ve cast)/.test(l)) {
       const n = m[1] === 'X' ? x : NUM[m[1]] || 1;
       out[m[2]] = (out[m[2]] || 0) + n;
     }
@@ -188,6 +188,15 @@ export function triggers(d) {
     if (/^Whenever a legendary creature you control enters/.test(l)) { add2('legendaryEnters', raw); continue; }
     if (/^Whenever an opponent activates an ability of an artifact they control/.test(l)) { add2('oppArtifactAbility', raw); continue; }
     if (/^Whenever one or more creatures you control become the target of an activated ability/.test(l)) { add2('targetedByActivated', raw); continue; }
+    if (/^Whenever a creature you control with a counter on it dies/.test(l)) { add2('yourCreatureDies', raw); continue; }
+    if (/^Whenever another creature dies/.test(l)) { add2('anyCreatureDies', raw, { other: true }); continue; }
+    if (/^Whenever a creature with an infection counter on it dies/.test(l)) { add2('infectedDies', raw); continue; }
+    if (/^Whenever a red source you control deals damage/.test(l)) { add2('redSourceDamage', raw); continue; }
+    if (/^Whenever another source you control deals exactly 1 damage/.test(l)) { add2('oneDamage', raw); continue; }
+    if (/^Whenever you cast a creature spell with mana value 5 or greater/.test(l)) { add2('castBigCreature', raw); continue; }
+    if (/^Whenever an opponent casts their first noncreature spell each turn/.test(l)) { add2('oppFirstNoncreature', raw); continue; }
+    if (/^Whenever this creature or another \w+ you control deals combat damage to a player/.test(l)) { add2('yourCombatDamage', raw); continue; }
+    if (/^As this (?:artifact|creature|enchantment) enters, choose a creature type/.test(l)) { add2('etb', raw); continue; }
     if (!/^(When|Whenever|At the beginning)/.test(l)) continue;
     let m;
     if (new RegExp(`^When(?:ever)? ${self} enters(?: or (?:attacks|dies))?`).test(l)) add('etb', raw);

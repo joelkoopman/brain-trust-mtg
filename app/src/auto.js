@@ -125,7 +125,7 @@ function autoAnnounce(st, it) {
 // Ward: targeting an opponent's warded permanent triggers "counter it unless that player pays".
 export function wardOf(st, c) {
   if (!c || c.zone !== 'battlefield') return 0;
-  const m = (def(c).text || '').match(/^Ward \{(\d+)\}/m); let n = m ? +m[1] : 0;
+  const m = (def(c).text || '').match(/(?:^|, )[Ww]ard \{(\d+)\}/m); let n = m ? +m[1] : 0;
   if (isType(def(c), 'Artifact') && st.bf.some(a => { const e = C(st, a); return e && e.iid !== c.iid && e.ctrl === c.ctrl && def(e).name === 'Bronze Guardian'; })) n = Math.max(n, 2);
   return n;
 }
@@ -349,13 +349,13 @@ function runCtx(st, it, answers) {
       if (typeof target === 'number' || target.kind === 'player') {
         const p = typeof target === 'number' ? target : target.id;
         if (st.preventAll?.[p] === st.turn.n) { L(`Damage to ${E.pname(st, p)} is prevented`); return 0; }
-        E.lifeLoss(st, p, n); L(`${shortName(it.src)} deals ${n} damage to ${E.pname(st, p)} → ${st.players[p].life}`);
+        E.lifeLoss(st, p, n); if (src) E.noteDamage(st, src, n, { player: p }); L(`${shortName(it.src)} deals ${n} damage to ${E.pname(st, p)} → ${st.players[p].life}`);
         if (lifelink) E.gainLife(st, src.ctrl, n);
         return n;
       }
       const c = target.iid ? target : C(st, target.id);
       if (!c || c.zone !== 'battlefield') return 0;
-      const dealt = E.dealDamageToCreature(st, src || c, c, n);
+      const dealt = E.dealDamageToCreature(st, src || c, c, n); if (dealt && src) E.noteDamage(st, src, dealt, { iid: c.iid });
       if (dealt) L(`${shortName(it.src)} deals ${dealt} damage to ${shortName(E.cname(st, c.iid))}`);
       if (dealt && lifelink) E.gainLife(st, src.ctrl, dealt);
       return dealt;
@@ -502,6 +502,7 @@ export function blockProblem(st, blocker, attacker) {
   if (/can't be blocked by creatures with greater power/.test(def(attacker).text || '') && E.pt(st, blocker)[0] > E.pt(st, attacker)[0]) return `${shortName(def(attacker).name)} can't be blocked by creatures with greater power`;
   if (kb.has("can't block")) return `${shortName(def(blocker).name)} can't block this turn`;
   const eqA = st.bf.map(x => E.getCard(st, x)).filter(e => e && e.attachedTo === attacker.iid).map(e => def(e).name);
+  if (/can't be blocked by creatures with power 2 or less/.test(def(attacker).text || '') && !/^Equipped/m.test(def(attacker).text || '') && E.pt(st, blocker)[0] <= 2) return `${shortName(def(attacker).name)} can't be blocked by creatures with power 2 or less`;
   if (eqA.includes('Wrecking Ball Arm') && E.pt(st, blocker)[0] <= 2) return `${shortName(def(attacker).name)} can't be blocked by creatures with power 2 or less`;
   if (eqA.includes("Trailblazer's Boots") && st.bf.some(x => { const e = E.getCard(st, x); return e.ctrl === blocker.ctrl && E.isLand(e) && !/Basic/.test(def(e).type || ''); })) return `${shortName(def(attacker).name)} has nonbasic landwalk`;
   if (ka.has('intimidate') && !isType(def(blocker), 'Artifact') && !(def(blocker).colors || []).some(x => (def(attacker).colors || []).includes(x))) return `${shortName(def(attacker).name)} has intimidate`;
