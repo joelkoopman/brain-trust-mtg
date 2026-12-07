@@ -60,7 +60,7 @@ function answer(d, v) {
 
 function Thumb({ st, iid, on, onClick, dim, label }) {
   const c = st.cards[iid]; if (!c) return null;
-  return html`<button class=${'dp-card' + (on ? ' on' : '') + (dim ? ' dim' : '')} onClick=${onClick} onMouseEnter=${e => hover(e, { iid, c, d: def(c), peek: true })} onMouseLeave=${() => unhover()}>
+  return html`<button data-id=${iid} class=${'dp-card' + (on ? ' on' : '') + (dim ? ' dim' : '')} onClick=${onClick} onMouseEnter=${e => hover(e, { iid, c, d: def(c), peek: true })} onMouseLeave=${() => unhover()}>
     <${CardImg} c=${c} d=${def(c)} /><span>${label || shortName(def(c).name)}</span></button>`;
 }
 
@@ -99,7 +99,7 @@ function Targets({ d, st, u }) {
   const players = opts.filter(o => o.kind === 'player');
   return html`<div class="dp-q">${gr.prompt}${gr.max > 1 ? html` <small>(${gr.min ? `${gr.min}–` : 'up to '}${gr.max})</small>` : ''}${s.groups.length > 1 ? html` <small>· step ${gi + 1} of ${s.groups.length}</small>` : ''}</div>
     ${!opts.length ? html`<div class="dp-none">No legal choices.</div>` : ''}
-    ${players.length ? html`<div class="dp-players">${players.map(o => { const on = chosen.some(t => t.kind === 'player' && t.id === o.id); return html`<button class=${'btn' + (on ? ' on' : '')} style=${{ '--seat': SEAT_COLORS[o.id] }} onClick=${() => toggleTarget(d, sel, o)}>${on ? '✓ ' : ''}${label(o)}</button>`; })}</div>` : ''}
+    ${players.length ? html`<div class="dp-players">${players.map(o => { const on = chosen.some(t => t.kind === 'player' && t.id === o.id); return html`<button data-p=${o.id} class=${'btn dp-player' + (on ? ' on' : '')} style=${{ '--seat': SEAT_COLORS[o.id] }} onClick=${() => toggleTarget(d, sel, o)}>${on ? '✓ ' : ''}${label(o)}</button>`; })}</div>` : ''}
     ${cards.length ? html`<div class="dp-cards">${cards.map(o => { const on = chosen.some(t => t.kind === o.kind && t.id === o.id); const iid = o.kind === 'spell' ? st.stack.find(x => x.id === o.id)?.iid : o.id; return html`<${Thumb} st=${st} iid=${iid} on=${on} label=${(o.owner != null ? st.players[o.owner]?.name + ' · ' : '') + (o.zone === 'graveyard' ? 'graveyard · ' : o.kind === 'spell' ? 'spell · ' : '') + o.label} onClick=${() => toggleTarget(d, sel, o)} />`; })}</div>` : ''}
     <div class="dp-btns"><span class="hint">Click here or on the table.</span>
       ${gi > 0 ? html`<button class="btn ghost" onClick=${() => ui.set({ tsel: { ...sel, gi: gi - 1 } })}>‹ Back</button>` : ''}

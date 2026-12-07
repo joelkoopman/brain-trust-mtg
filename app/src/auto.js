@@ -3,7 +3,7 @@
 //  - "announce" actions pick modes, pay special costs and choose targets as an item goes on the stack;
 //  - "choose" actions answer questions asked while an item resolves. The resolution is re-run from a
 //    snapshot with all answers so far, so a script is plain code that calls ctx.ask(...) when it needs input.
-import { DB, def, isType, shortName, activatedAbilities } from './cards.js';
+import { DB, def, isType, shortName, activatedAbilities, parseCost } from './cards.js';
 import * as E from './engine.js';
 import { SCRIPTS } from './scripts.js';
 
@@ -56,6 +56,20 @@ export function isQuick(st, it) {
   const s = getScript(it); if (!s || s.modes || s.cost || s.optional || s.wait) return false;
   const groups = safe(() => targetGroups(baseCtx(st, it), s), [{}]);
   return !groups.length;
+}
+// Before casting or activating: a spell or ability whose required targets don't exist can't be put on the stack.
+export function targetProblem(st, p, c, opts = {}) {
+  if (!st.auto) return null;
+  const name = def(c).name; const S = SCRIPTS[name]; if (!S) return null;
+  let key;
+  if (opts.actText != null) { const i = (S.act || []).findIndex(x => x.match.test(opts.actText)); if (i < 0) return null; key = 'act' + i; }
+  else key = opts.face === 1 && S.adventure ? 'adventure' : S.spell ? 'spell' : null;
+  if (!key) return null;
+  const s = S[key]; if (!s || s.modes || s.optional) return null;
+  const item = { id: 'probe', kind: opts.actText != null ? 'ability' : 'spell', iid: c.iid, ctrl: p, src: name, sc: { card: name, key }, from: c.zone, alt: opts.alt, mode: [] };
+  const groups = safe(() => targetGroups(baseCtx(st, item), s), []);
+  for (const g of groups) if ((g.min ?? 1) > 0 && !safe(() => legal(st, item, g), [1]).length) return `There's nothing it can target right now (${(g.prompt || 'target').replace(/\?$/, '')}).`;
+  return null;
 }
 export function actIsScripted(name, text) { const S = SCRIPTS[name]; return !!(S && S.act && S.act.some(x => x.match.test(text || ''))); }
 export function prepareActivated(st, item, c, a) {
@@ -235,7 +249,7 @@ function runItem(st, it, s, answers) {
     ctx._live = live;
     if (live.every(g => !g.length)) {
       E.log(st, it.ctrl, `${label} does nothing — its targets are gone`, { auto: true });
-      if (it.kind === 'spell') E.spellAway(st, it);
+      if (it.kind === 'spell') { const c = C(st, it.iid); if (c) { c.zone = 'stack'; E.move(st, it.iid, it.flashback ? 'exile' : 'graveyard'); } }
       return;
     }
   }
@@ -278,6 +292,9 @@ function baseCtx(st, it) {
     countersTotal: c => Object.values((c && c.counters) || {}).reduce((a, b) => a + (b > 0 ? b : 0), 0),
     hasCounters: c => Object.values((c && c.counters) || {}).some(v => v > 0),
     isModified: c => !!c && E.isModified(st, c),
+    // a spell on the stack: an adventure cast as its adventure has the adventure's type and mana value
+    spellType: (s, t) => { const c = C(st, s.iid); const d = c && def(c); if (!d) return false; const tl = s.adventure && d.faces ? d.faces[1].type_line : (s.face != null && d.faces ? d.faces[s.face].type_line : d.type); return new RegExp('\\b' + t + '\\b').test(tl || ''); },
+    spellMv: s => { const c = C(st, s.iid); const d = c && def(c); if (!d) return 0; if (s.adventure && d.faces) { const pc = parseCost(d.faces[1].mana_cost || ''); return pc.generic + pc.W + pc.U + pc.B + pc.R + pc.G + pc.C; } return E.mvOf(c); },
     bf: (f = () => true) => st.bf.map(a => C(st, a)).filter(c => c && f(c)),
     creatures: (f = () => true) => st.bf.map(a => C(st, a)).filter(c => c && E.isCreature(st, c) && f(c)),
     mine: c => !!c && c.ctrl === it.ctrl,
@@ -428,7 +445,7 @@ function runCtx(st, it, answers) {
       if (x && x.zone === 'battlefield') E.putCounters(st, x.iid, { '+1/+1': 1 }, p);
       if (ctx.may(`${shortName(def(x || {}).name || 'It')} explores: put ${shortName(def(top).name)} into your graveyard? (No keeps it on top)`, p)) { E.move(st, topId, 'graveyard'); L(`${E.pname(st, p)} puts ${shortName(def(top).name)} into their graveyard`, p); }
     },
-    counterSpell(sp) { const idx = st.stack.findIndex(s => s.id === sp.id); if (idx < 0) return false; const [item] = st.stack.splice(idx, 1); if (item.kind === 'spell') { const c = C(st, item.iid); if (c) { c.zone = 'stack'; E.move(st, item.iid, 'graveyard'); } } L(`${shortName(item.label || item.src)} is countered`); return true; },
+    counterSpell(sp) { const idx = st.stack.findIndex(s => s.id === sp.id); if (idx < 0) return false; const [item] = st.stack.splice(idx, 1); if (item.kind === 'spell') { const c = C(st, item.iid); if (c) { c.zone = 'stack'; E.move(st, item.iid, item.flashback ? 'exile' : 'graveyard'); } } L(`${shortName(item.label || item.src)} is countered`); return true; },
     castFree(iid) { E.castSpell(st, { p: me, iid, free: true, sfx: 'f' + it.id }); },
     // a copy of a card, cast as a spell (it stops existing when it leaves the stack)
     castCopy(name) { const iid = E.newCardPublic(st, { name, owner: me, ctrl: me, zone: 'exile', token: 'copy', copyOf: name }); st.z[me].exile.push(iid); E.castSpell(st, { p: me, iid, free: true, sfx: 'c' + it.id }); },

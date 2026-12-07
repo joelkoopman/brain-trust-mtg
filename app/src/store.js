@@ -84,8 +84,12 @@ export class GameController {
   async rewindTo(idx) {
     // keep actions [0, idx); remove the rest
     const keys = this.actions.slice(Math.max(1, idx)).map(a => a.key);
+    const d = this.describe(this.actions[Math.max(1, idx)]);
     if (keys.length) await net.removeActions(this.id, keys);
+    if (keys.length) this.noteUndo(`rewound ${keys.length} action${keys.length > 1 ? 's' : ''}, back to before “${d}”`);
   }
+  // tell everyone at the table who walked something back (shown briefly as a banner)
+  noteUndo(text) { const me = this.mySeat(); net.setUndo(this.id, { notice: true, byName: this.state.players[me]?.name || net.me()?.name || 'Someone', seat: me, text, ts: Date.now() }).catch(() => { }); }
   // back to seating with the same seats; the game so far is thrown away
   async restart() {
     await net.setMeta(this.id, { status: 'lobby', winnerName: '', startedAt: null });

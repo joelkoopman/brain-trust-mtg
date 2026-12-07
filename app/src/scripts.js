@@ -372,7 +372,7 @@ card('Path to Exile', {
 });
 card("An Offer You Can't Refuse", {
   spell: {
-    targets: [T.spell({ where: (ctx, s) => !ctx.type(ctx.c(s.iid), 'Creature'), prompt: 'Counter which noncreature spell?' })],
+    targets: [T.spell({ where: (ctx, s) => !ctx.spellType(s, 'Creature'), prompt: 'Counter which noncreature spell?' })],
     run: ctx => { const sp = ctx.t1(0); if (!sp) return; const who = sp.ctrl; ctx.counterSpell(sp); ctx.treasure(who, 2); },
   },
 });
@@ -540,7 +540,7 @@ card('Circle of Power', { spell: { run: ctx => { ctx.draw(ctx.me, 2); ctx.loseLi
 card('Cut a Deal', { spell: { run: ctx => { let n = 0; for (const o of apnap(ctx).filter(p => p !== ctx.me)) { const before = ctx.st.z[o].hand.length; ctx.draw(o, 1); if (ctx.st.z[o].hand.length > before) n++; } ctx.draw(ctx.me, n); } } });
 card('Lingering Souls', { spell: { run: ctx => ctx.token('Spirit', 2, { hint: v => (v.colors || []).includes('W') }) } });
 card('Swords to Plowshares', { spell: { targets: [T.creature({ prompt: 'Exile which creature?' })], run: ctx => { const t = ctx.t1(0); if (!t) return; const who = t.ctrl; const pw = ctx.power(t); ctx.exile(t); if (pw > 0) ctx.gainLife(who, pw); } } });
-card('Hypnotic Sprite // Mesmeric Glare', { adventure: { targets: [T.spell({ where: (ctx, s) => ctx.mv(ctx.c(s.iid)) <= 3, prompt: 'Counter which spell with mana value 3 or less?' })], run: ctx => { const t = ctx.t1(0); if (t) ctx.counterSpell(t); } } });
+card('Hypnotic Sprite // Mesmeric Glare', { adventure: { targets: [T.spell({ where: (ctx, s) => ctx.spellMv(s) <= 3, prompt: 'Counter which spell with mana value 3 or less?' })], run: ctx => { const t = ctx.t1(0); if (t) ctx.counterSpell(t); } } });
 card('Into the Story', { spell: { run: ctx => ctx.draw(ctx.me, 4) } });
 card('Bastion of Remembrance', { etb: { run: ctx => ctx.token('Human Soldier', 1) }, yourCreatureDies: { run: ctx => { let lost = 0; for (const o of ctx.opps) { ctx.loseLife(o, 1); lost++; } ctx.gainLife(ctx.me, 1); } } });
 card('Exsanguinate', { spell: { run: ctx => { let total = 0; for (const o of ctx.opps) { const before = ctx.st.players[o].life; ctx.loseLife(o, ctx.x); total += before - ctx.st.players[o].life; } ctx.gainLife(ctx.me, total); } } });
@@ -798,3 +798,7 @@ card("Slayers' Stronghold", { act: [{ match: /Target creature gets \+2\/\+0/, ta
 card('Scavenger Grounds', { act: [{ match: /Sacrifice a Desert: Exile all graveyards/,
   cost: { spec: ctx => { const o = ctx.bf(c => ctx.mine(c) && /Desert/.test(ctx.def(c).type || '')).map(c => c.iid); return { type: 'cards', prompt: 'Sacrifice a Desert (the cost)', options: o, min: 1, max: 1 }; }, pay: (ctx, v) => { const i = (Array.isArray(v) ? v : [])[0]; if (!ctx.c(i) || ctx.c(i).zone !== 'battlefield') return false; ctx.sacrificeCost(i); return true; } },
   run: ctx => { let n = 0; for (const p of ctx.st.players.map((_, i) => i)) for (const i of ctx.graveyard(p)) { ctx.exile(i, { quiet: true }); n++; } ctx.log(`Scavenger Grounds exiles all graveyards (${n} cards)`); } }] });
+
+SCRIPTS.__generic.sacEot = { run: ctx => { const c = ctx.c(ctx.data.subject); if (c && c.zone === 'battlefield' && c.zc === ctx.data.zc) ctx.sacrifice(c); } };
+SCRIPTS.__generic.exileEot = { run: ctx => { const c = ctx.c(ctx.data.subject); if (c && c.zone === 'battlefield' && c.zc === ctx.data.zc) ctx.exile(c); } };
+SCRIPTS.__generic.handSize = { run: ctx => { const h = ctx.hand(ctx.me); const n = h.length - 7; if (n <= 0) return; const d = ctx.chooseCards({ prompt: `Discard down to seven: choose ${n} card${n > 1 ? 's' : ''} to discard`, options: h, min: n, max: n, private: true, always: true }); ctx.discard(ctx.me, d); } };
