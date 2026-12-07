@@ -428,3 +428,18 @@ input.short { width: 62px; }
 .helper-list { display: flex; flex-wrap: wrap; max-height: 120px; overflow: auto; }
 .helper-list .chip { cursor: pointer; border: 1px solid transparent; color: var(--ink); }
 .helper-list .chip.on { border-color: var(--gold); background: rgba(232, 195, 106, .18); }
+
+/* ---------------- ability icons on creatures ---------------- */
+.card { --kw: 15px; } .card.sz-s { --kw: 13px; } .card.sz-xs { --kw: 10px; } .card.sz-l { --kw: 18px; }
+.kws { position: absolute; left: 2px; top: 2px; display: flex; gap: 1px; z-index: 2; pointer-events: none; }
+.kws.under-label { top: 7px; } .kws.past-star { left: 14px; }
+.kw { width: var(--kw, 15px); height: var(--kw, 15px); border-radius: 50%; background: rgba(9, 12, 19, .88); border: 1px solid rgba(255, 255, 255, .38); color: #f4f1ea; display: grid; place-items: center; box-shadow: 0 1px 3px rgba(0, 0, 0, .7); flex: none; }
+.kw svg { width: 76%; height: 76%; fill: currentColor; display: block; }
+.kw.granted { color: var(--gold); border-color: var(--gold); box-shadow: 0 0 5px rgba(232, 195, 106, .55); }
+.kw.sick { color: #9fb4dc; border-color: rgba(159, 180, 220, .6); }
+.kw.more { width: auto; min-width: var(--kw, 15px); padding: 0 3px; border-radius: 99px; font: 800 9px/1 var(--font); color: #fff; }
+.card.has-kws:not(.tapped) .ctrs { top: max(18%, calc(var(--kw) + 6px)); }
+.kw-legend { display: flex; flex-direction: column; gap: 3px; }
+.kwl { display: flex; align-items: center; gap: 6px; }
+.kwl .kw { --kw: 17px; }
+.kwl em { font-style: normal; color: var(--gold); opacity: .9; }
