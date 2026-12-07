@@ -137,7 +137,7 @@ function TopBar({ st, me, meta, onLeave }) {
   return html`<header class="topbar">
     <div class="tb-left">
       <button class="iconbtn" title="Back to lobby" onClick=${onLeave}>‹</button>
-      <div class="turninfo"><small>${meta?.name || ''}${st.auto ? html` <span class="tag auto" title="Card automation is on for this table (version 2 test)">auto</span>` : ''}</small><b>${st.phase === 'mulligan' ? html`Opening hands · <span style=${{ color: SEAT_COLORS[st.first ?? active] }}>${st.players[st.first ?? active]?.name} goes first</span>` : html`Turn ${st.turn.n || '–'} · <span style=${{ color: SEAT_COLORS[active] }}>${mine ? 'Your turn' : (st.players[active]?.name || '') + "'s turn"}</span>`}</b></div>
+      <div class="turninfo"><small>${meta?.name || ''}${st.auto ? html` <span class="tag auto" title="Card automation is on for this table">auto</span>` : ''}</small><b>${st.phase === 'mulligan' ? html`Opening hands · <span style=${{ color: SEAT_COLORS[st.first ?? active] }}>${st.players[st.first ?? active]?.name} goes first</span>` : html`Turn ${st.turn.n || '–'} · <span style=${{ color: SEAT_COLORS[active] }}>${mine ? 'Your turn' : (st.players[active]?.name || '') + "'s turn"}</span>`}</b></div>
     </div>
     <nav class="phases">${PHASE_GROUPS.map(([lbl, steps]) => html`<div class=${'pg' + (steps.includes(step) ? ' cur' : '')}>
       <span class="pg-l">${lbl}</span><div class="pg-steps">${steps.map(s => html`<button class=${'step' + (s === step ? ' on' : '') + (E.STEPS.indexOf(s) < E.STEPS.indexOf(step) ? ' past' : '')} disabled=${!mine || E.STEPS.indexOf(s) <= E.STEPS.indexOf(step)} onClick=${() => jump(s)} title=${E.STEP_LABEL[s]}>${E.STEP_LABEL[s]}</button>`)}</div></div>`)}</nav>
