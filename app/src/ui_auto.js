@@ -68,7 +68,7 @@ function Body({ d, st, me, u }) {
   const s = d.spec;
   if (s.type === 'mode') return html`<${Modes} d=${d} />`;
   if (s.type === 'targets') return html`<${Targets} d=${d} st=${st} u=${u} />`;
-  if (s.type === 'yesno') return html`<div class="dp-q">${s.prompt}</div><div class="dp-btns"><button class="btn primary" onClick=${() => answer(d, true)}>Yes</button><button class="btn" onClick=${() => answer(d, false)}>No</button></div>`;
+  if (s.type === 'yesno') return html`<div class="dp-q">${s.prompt}</div>${s.show && s.show.length ? html`<div class="dp-cards">${s.show.filter(i => st.cards[i]).map(i => html`<${Thumb} st=${st} iid=${i} on=${false} label=${shortName(def(st.cards[i]).name)} onClick=${() => { }} />`)}</div>` : ''}<div class="dp-btns"><button class="btn primary" onClick=${() => answer(d, true)}>Yes</button><button class="btn" onClick=${() => answer(d, false)}>No</button></div>`;
   if (s.type === 'pick') return html`<div class="dp-q">${s.prompt}</div><div class="dp-btns wrap">${s.options.map(o => html`<button class="btn" onClick=${() => answer(d, o.v)}>${o.label}</button>`)}</div>`;
   if (s.type === 'cards') return html`<${Cards} d=${d} st=${st} />`;
   if (s.type === 'number') return html`<${NumberQ} d=${d} />`;
