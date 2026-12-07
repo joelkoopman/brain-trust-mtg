@@ -81,7 +81,7 @@ async function doWalkBack() {
   const a = G.lastAction(); if (!a || a.t === 'setup') return toast('Nothing to undo');
   const d = G.describe(a);
   await G.walkBack();
-  toast('Undid: ' + (d.length > 60 ? d.slice(0, 58) + '…' : d));
+  G.noteUndo(`undid “${d.length > 70 ? d.slice(0, 68) + '…' : d}”`);
 }
 export function openRewind() { openDialog('rewind'); }
 function restartTable() { openDialog('confirm', { title: 'Restart this table?', text: 'Everyone goes back to seating with the same seats and decks. This game is thrown away and nothing goes in the records.', ok: 'Restart', danger: true, onOk: () => G.restart() }); }
@@ -137,7 +137,7 @@ function TopBar({ st, me, meta, onLeave }) {
   return html`<header class="topbar">
     <div class="tb-left">
       <button class="iconbtn" title="Back to lobby" onClick=${onLeave}>‹</button>
-      <div class="turninfo"><small>${meta?.name || ''}${st.auto ? html` <span class="tag auto" title="Card automation is on for this table (version 2 test)">auto</span>` : ''}</small><b>Turn ${st.turn.n || '–'} · <span style=${{ color: SEAT_COLORS[active] }}>${mine ? 'Your turn' : (st.players[active]?.name || '') + "'s turn"}</span></b></div>
+      <div class="turninfo"><small>${meta?.name || ''}${st.auto ? html` <span class="tag auto" title="Card automation is on for this table (version 2 test)">auto</span>` : ''}</small><b>${st.phase === 'mulligan' ? html`Opening hands · <span style=${{ color: SEAT_COLORS[st.first ?? active] }}>${st.players[st.first ?? active]?.name} goes first</span>` : html`Turn ${st.turn.n || '–'} · <span style=${{ color: SEAT_COLORS[active] }}>${mine ? 'Your turn' : (st.players[active]?.name || '') + "'s turn"}</span>`}</b></div>
     </div>
     <nav class="phases">${PHASE_GROUPS.map(([lbl, steps]) => html`<div class=${'pg' + (steps.includes(step) ? ' cur' : '')}>
       <span class="pg-l">${lbl}</span><div class="pg-steps">${steps.map(s => html`<button class=${'step' + (s === step ? ' on' : '') + (E.STEPS.indexOf(s) < E.STEPS.indexOf(step) ? ' past' : '')} disabled=${!mine || E.STEPS.indexOf(s) <= E.STEPS.indexOf(step)} onClick=${() => jump(s)} title=${E.STEP_LABEL[s]}>${E.STEP_LABEL[s]}</button>`)}</div></div>`)}</nav>
@@ -254,7 +254,7 @@ function Row({ cards, st, me, hosts, size, cls, group }) {
   const atk = st.combat?.attackers || {};
   return html`<div class=${'row ' + cls}>${out.map(({ c, n, ids }) => {
     const att = hosts[c.iid] || [];
-    const label = c.attacking != null ? '→ ' + st.players[c.attacking]?.name : c.blocking && st.cards[c.blocking] ? 'blocks ' + shortName(def(st.cards[c.blocking]).name) : pendingLabel(st, c, me);
+    const label = c.attacking != null ? '→ ' + st.players[c.attacking]?.name : c.blocking && st.cards[c.blocking] ? '⛨ ' + shortName(def(st.cards[c.blocking]).name).split(/[ ,]/)[0] : pendingLabel(st, c, me);
     const dp = mineRow ? dragProps(okey, cards.map(x => x.iid), c.iid, ids) : {};
     return html`<div class=${'host' + (att.length ? ' has-att' : '') + (ui.get().dropOver === c.iid ? ' drop-over' : '')} style=${{ '--att': att.length }} key=${c.iid} ...${dp}>
       ${att.map((a, k) => html`<div class="att" style=${{ '--k': k }}><${Card} st=${st} c=${a} size=${size} onClick=${(e, x) => onCardClick(e, x, st, me)} extraClass=${[(isPicked('card', a.iid) || isChosenTarget('card', a.iid)) && 'picked', isLegalTarget('card', a.iid) && 'legal-tgt'].filter(Boolean).join(' ')} /></div>`)}
@@ -453,7 +453,7 @@ function StackPanel({ st, me }) {
     { label: 'Resolve the top item now (skip waiting)', onClick: () => send({ t: 'forceResolve' }) },
     st.auto && it.sc ? { label: 'Do this one by hand (stop the automation)', hint: 'Use this if the site is getting it wrong or someone is stuck choosing', onClick: () => send({ t: 'manual', id: it.id }) } : null,
   ]);
-  const tname = t => t.kind === 'player' ? st.players[t.id]?.name : shortName(def(st.cards[t.id] || { name: '?' })?.name || '?');
+  const tname = t => t.kind === 'player' ? st.players[t.id]?.name : t.kind === 'spell' ? (s => s ? shortName(s.label || s.src) + ' (spell)' : 'a spell')(st.stack.find(x => x.id === t.id)) : t.kind === 'ability' || t.kind === 'stackAbility' ? (s => s ? shortName(s.src) + ' (ability)' : 'an ability')(st.stack.find(x => x.id === t.id)) : shortName(def(st.cards[t.id] || { name: '?' })?.name || '?');
   const kindLabel = it => it.kind === 'spell' ? 'spell' : it.kind === 'trigger' ? 'triggered ability' : 'activated ability';
   const Item = (it, k) => {
     const d = DB.cards[it.src] || DB.tokens[it.src];
@@ -509,7 +509,7 @@ function CombatBar({ st, me }) {
       <b>You're being attacked by ${mine.length}</b><span>${u.pendingBlocker ? `Now click the attacker ${shortName(def(st.cards[u.pendingBlocker]).name)} blocks` : 'Click one of your untapped creatures, then the attacker it blocks.'}</span>
       ${menaceWarn.length ? html`<span class="tag warn">Menace needs 2+ blockers</span>` : ''}
       <button class="btn" onClick=${() => send({ t: 'declareBlockers', blocks: {} })}>No blocks</button>
-      <button class="btn primary" disabled=${!n} onClick=${() => { send({ t: 'declareBlockers', blocks: u.block }); ui.set({ block: {} }); }}>Block with ${n}</button>
+      <button class="btn primary" disabled=${!n || (st.auto && menaceWarn.length)} title=${st.auto && menaceWarn.length ? 'A creature with menace needs two or more blockers' : ''} onClick=${() => { send({ t: 'declareBlockers', blocks: u.block }); ui.set({ block: {} }); }}>Block with ${n}</button>
     </div>`;
   }
   return null;
@@ -568,6 +568,7 @@ function UndoBanner({ g, undo, st, me }) {
   useEffect(() => { const t = setInterval(() => force(x => x + 1), 2000); return () => clearInterval(t); }, []);
   const toastEl = u.toast ? html`<div class="toast">${u.toast.text}</div>` : '';
   if (!undo) return toastEl;
+  if (undo.notice) return html`${toastEl}${Date.now() - undo.ts < 10000 ? html`<div class="undobar note"><span style=${{ color: SEAT_COLORS[undo.seat] }}><b>${undo.byName}</b></span><span>${undo.text}</span></div>` : ''}`;
   const meUid = net.me().uid;
   const authorIsMe = undo.author === meUid && (undo.authorSeat === me || net.isLocal());
   return html`${toastEl}<div class="undobar">${authorIsMe ? html`<span><b>${undo.byName}</b> wants to walk back your action: “${undo.text}”</span><button class="btn primary" onClick=${() => g.approveUndo()}>Allow</button><button class="btn" onClick=${() => g.declineUndo()}>Decline</button>` : html`<span>Walk-back requested by ${undo.byName}: “${undo.text}” — waiting for ${st.players[undo.authorSeat]?.name}</span>${undo.by === meUid ? html`<button class="btn" onClick=${() => g.declineUndo()}>Cancel</button>` : ''}`}</div>`;
@@ -588,12 +589,13 @@ function MulliganView({ st, me }) {
   const free = st.players.length >= 3 ? 1 : 0;
   const need = Math.max(0, p.mull - free);
   const hand = st.z[me].hand;
-  const toggle = i => setBottom(bottom.includes(i) ? bottom.filter(x => x !== i) : bottom.length < need ? [...bottom, i] : bottom);
+  const sel = bottom.filter(i => hand.includes(i)).slice(0, need); // a choice made for another seat (hotseat) doesn't carry over
+  const toggle = i => setBottom(sel.includes(i) ? sel.filter(x => x !== i) : sel.length < need ? [...sel, i] : sel);
   return html`<div class="overlay mull"><div class="mull-box">
     <h2>${p.kept ? 'Waiting for the others' : p.mull ? `Mulligan ${p.mull}` : 'Your opening hand'}</h2>
-    ${!p.kept ? html`<p>${need ? `Choose ${need} card${need > 1 ? 's' : ''} to put on the bottom (${bottom.length}/${need}).` : p.mull && free ? 'Your first mulligan is free in multiplayer — keep all seven.' : 'Keep these seven, or shuffle and draw a new seven.'}</p>` : ''}
-    <div class="mull-hand">${hand.map(i => html`<div class=${'mull-card' + (bottom.includes(i) ? ' bottom' : '')} onClick=${() => !p.kept && need && toggle(i)} onMouseEnter=${e => hover(e, { iid: i, c: st.cards[i], d: def(st.cards[i]) })} onMouseLeave=${() => unhover(i)}><${CardImg} c=${st.cards[i]} d=${def(st.cards[i])} />${bottom.includes(i) ? html`<span>bottom</span>` : ''}</div>`)}</div>
-    ${!p.kept ? html`<div class="actions center"><button class="btn big" onClick=${() => { setBottom([]); send({ t: 'mulligan' }); }}>Mulligan</button><button class="btn big primary" disabled=${bottom.length !== need} onClick=${() => send({ t: 'keep', bottom })}>Keep${need ? ` ${7 - need}` : ''}</button></div>` : ''}
+    ${!p.kept ? html`<p>${need ? `Choose ${need} card${need > 1 ? 's' : ''} to put on the bottom (${sel.length}/${need}).` : p.mull && free ? 'Your first mulligan is free in multiplayer — keep all seven.' : 'Keep these seven, or shuffle and draw a new seven.'}</p>` : ''}
+    <div class="mull-hand">${hand.map(i => html`<div class=${'mull-card' + (sel.includes(i) ? ' bottom' : '')} onClick=${() => !p.kept && need && toggle(i)} onMouseEnter=${e => hover(e, { iid: i, c: st.cards[i], d: def(st.cards[i]) })} onMouseLeave=${() => unhover(i)}><${CardImg} c=${st.cards[i]} d=${def(st.cards[i])} />${bottom.includes(i) ? html`<span>bottom</span>` : ''}</div>`)}</div>
+    ${!p.kept ? html`<div class="actions center"><button class="btn big" onClick=${() => { setBottom([]); send({ t: 'mulligan' }); }}>Mulligan</button><button class="btn big primary" disabled=${sel.length !== need} onClick=${() => { send({ t: 'keep', bottom: sel }); setBottom([]); }}>Keep${need ? ` ${7 - need}` : ''}</button></div>` : ''}
     <div class="mull-status">${st.players.map((q, i) => html`<span style=${{ color: SEAT_COLORS[i] }}>${q.name}: ${q.kept ? `kept${q.mull ? ` (${q.mull} mull)` : ''}` : q.mull ? `deciding (${q.mull} mull)` : 'deciding'}</span>`)}</div>
     <p class="hint">${st.players[st.first]?.name} goes first. Point at a card to read it. You can walk back a mulligan or keep with ↶ Undo in the top bar.</p>
     <div class="mull-cancel"><button class="btn small ghost" onClick=${restartTable}>Restart table</button><button class="btn small ghost danger-text" onClick=${cancelGame}>Cancel game</button></div>

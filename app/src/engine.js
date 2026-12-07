@@ -119,7 +119,7 @@ function removeFrom(st, c) {
 export function move(st, iid, to, opts = {}) {
   const c = C(st, iid); if (!c) return;
   const from = c.zone; const asked = to;
-  if (c.isCmd && !opts.noCmdRedirect && ['graveyard', 'exile'].includes(to) && from !== 'command') {
+  if (c.isCmd && !opts.noCmdRedirect && (['graveyard', 'exile'].includes(to) || (st.auto && to === 'library' && opts.by !== 'owner')) && from !== 'command') {
     log(st, c.owner, `${cname(st, iid)} goes to the command zone instead`, { auto: true });
     to = 'command';
   }
@@ -388,9 +388,10 @@ function enterStep(st, step) {
   if (step === 'end') {
     for (const a of st.bf.slice()) { const e = C(st, a); if (!e) continue; for (const tr of triggers(def(e))) if (tr.ev === 'endStep' && (tr.whose === 'each' || (tr.whose === 'you' && e.ctrl === p) || (tr.whose === 'opp' && e.ctrl !== p))) pushTrigger(st, e, tr, 'end step'); }
     { const m = st.players.findIndex(x => x.monarch && !x.lost); if (m === p) { st.trigN = (st.trigN || 0) + 1; st.stack.push({ id: 't' + st.trigN, kind: 'trigger', iid: null, src: 'The Monarch', ctrl: m, text: 'At the beginning of your end step, draw a card.', why: 'monarch', auto: { draw: 1, who: m } }); } }
-    for (const a of st.bf.slice()) { const e = C(st, a); if (e && e.sacEot) pushTrigger(st, e, 'Sacrifice this creature at the beginning of the next end step.', 'end step', {}); if (e && e.exileEot) pushTrigger(st, e, 'Exile this creature (unearth/blitz).', 'end step'); }
+    for (const a of st.bf.slice()) { const e = C(st, a); if (e && e.sacEot) pushTrigger(st, e, 'Sacrifice this creature at the beginning of the next end step.', 'end step', st.auto ? { sc: { card: '__generic', key: 'sacEot' }, data: { subject: e.iid, zc: e.zc } } : {}); if (e && e.exileEot) pushTrigger(st, e, 'Exile this creature (unearth/blitz).', 'end step', st.auto ? { sc: { card: '__generic', key: 'exileEot' }, data: { subject: e.iid, zc: e.zc } } : undefined); }
   }
   if (step === 'cleanup') {
+    if (st.auto) { const hn = st.z[p].hand.length; const noMax = st.bf.some(a => { const e = C(st, a); return e && e.ctrl === p && /no maximum hand size/i.test(def(e).text || ''); }); if (hn > 7 && !noMax) { st.trigN = (st.trigN || 0) + 1; st.stack.push({ id: 't' + st.trigN, kind: 'trigger', iid: null, src: 'Hand size', ctrl: p, text: `Discard down to seven cards (${hn} in hand).`, why: 'cleanup', sc: { card: '__generic', key: 'handSize' } }); st.passes = {}; } }
     for (const a of st.bf) { const c = C(st, a); c.damage = 0; c.dt = false; c.eot = []; c.eotBase = null; if (c.animated === 'eot') c.animated = false; if (st.auto && c.copyEot) { c.copyOf = c.origCopyOf || null; c.copyExcept = null; c.copyEot = null; c.origCopyOf = null; } }
   }
 }
@@ -467,10 +468,11 @@ function declareAttackers(st, a) {
 }
 function declareBlockers(st, a) {
   for (const [b, at] of Object.entries(a.blocks || {})) {
-    const c = C(st, b); if (!c || c.zone !== 'battlefield' || !st.combat.attackers[at]) continue;
+    const c = C(st, b); if (!c || c.zone !== 'battlefield' || st.combat.attackers[at] == null) continue;
     st.combat.blocks[b] = at; c.blocking = at; st.combat.blocked[at] = true;
     (st.combat.blockOrder[at] = st.combat.blockOrder[at] || []).push(b);
   }
+  if (st.auto) for (const at of Object.keys(st.combat.attackers)) { const bs = Object.keys(st.combat.blocks).filter(b => st.combat.blocks[b] === at && C(st, b)?.ctrl === a.p); if (bs.length === 1 && kwOf(st, C(st, at)).has('menace')) { const b = bs[0]; delete st.combat.blocks[b]; C(st, b).blocking = null; st.combat.blockOrder[at] = (st.combat.blockOrder[at] || []).filter(x => x !== b); if (!Object.values(st.combat.blocks).includes(at)) delete st.combat.blocked[at]; log(st, a.p, `${shortName(cname(st, b))} can't block ${shortName(cname(st, at))} alone (menace)`, { auto: true }); } }
   st.combat.blocksDone[a.p] = true;
   if (st.auto) { const unbl = Object.keys(st.combat.attackers).filter(at => st.combat.attackers[at] === a.p && !st.combat.blocked[at]); if (unbl.length) fireAll(st, 'unblockedVsYou', e => e.ctrl === a.p, 'unblocked attackers', { attacker: st.turn.active }); }
   const mine = Object.entries(a.blocks || {});
@@ -687,6 +689,8 @@ export function castSpell(st, a) {
   const face = a.face != null && d.faces ? d.faces[a.face] : null;
   const label = face ? face.name : d.name;
   const spItem = { id: 'sp' + st.seq + (a.sfx || ''), kind: 'spell', iid: a.iid, src: d.name, label, img: d.img, ctrl: a.p, from, x: a.x, face: a.face, adventure: a.face === 1 && d.layout === 'adventure', flashback: a.alt === 'flashback', blitz: a.alt === 'blitz', rebound: /Rebound/.test(d.text || '') && from === 'hand' ? true : undefined, target: a.target, targets: a.targets, extraCounters: a.extraCounters, text: face ? face.oracle_text : d.text, kicked: a.kicked || undefined, free: a.free || undefined };
+  const how = a.alt ? ` (${a.alt})` : from !== 'hand' ? ` from ${from === 'command' ? 'the command zone' : 'their ' + from}` : '';
+  log(st, a.p, `${pname(st, a.p)} casts ${label}${a.x != null ? ` (X=${a.x})` : ''}${how}`, { card: d.name });
   if (st.auto) {
     if (a.alt) spItem.alt = a.alt;
     const tlx = face ? face.type_line : d.type;
@@ -695,8 +699,6 @@ export function castSpell(st, a) {
   }
   st.stack.push(spItem);
   st.passes = { [a.p]: true };
-  const how = a.alt ? ` (${a.alt})` : from !== 'hand' ? ` from ${from === 'command' ? 'the command zone' : 'their ' + from}` : '';
-  log(st, a.p, `${pname(st, a.p)} casts ${label}${a.x != null ? ` (X=${a.x})` : ''}${how}`, { card: d.name });
   if (from === 'graveyard') { st.leftGy[a.p] = true; }
   // cast triggers
   const tl = face ? face.type_line : d.type;

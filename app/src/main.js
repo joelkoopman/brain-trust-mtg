@@ -10,6 +10,8 @@ import { getG } from './ui_dialogs.js';
 import { suggestions } from './ui_helper.js';
 import { APP_NAME } from './config.js';
 import { ReportsList } from './ui_report.js';
+import * as Eng from './engine.js';
+import * as Auto from './auto.js';
 
 function route() { const h = location.hash.replace(/^#/, ''); if (h.startsWith('g-')) return { view: 'game', id: h.slice(2) }; if (h === 'records') return { view: 'records' }; if (h === 'admin') return { view: 'admin' }; return { view: 'lobby' }; }
 
@@ -154,6 +156,6 @@ function Admin() {
   const db = await fetch('carddb.json').then(r => r.json());
   setDB(db);
   await initNet();
-  window.__bt = { ui, getG, net, suggestions, cardType: c => (DB.cards[c.name] || {}).type || '' };
+  window.__bt = { ui, getG, net, suggestions, E: Eng, A: Auto, cardType: c => (DB.cards[c.name] || {}).type || '' };
   render(html`<${App} />`, document.getElementById('app'));
 })();

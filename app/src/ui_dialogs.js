@@ -57,6 +57,7 @@ export function CastDialog({ iid, opts, sel: sel0 }) {
   const instantish = /Instant/.test(tl || '') || /^Flash$/m.test(d.text || '') || (d.kw || []).includes('Flash');
   const sorceryOk = s.turn.active === p && ['main1', 'main2'].includes(s.turn.step) && !s.stack.length;
   const warn = !instantish && !sorceryOk;
+  const tprob = A.targetProblem(s, p, c, { face: o.face, alt: o.alt });
   const total = cost.generic + cost.W + cost.U + cost.B + cost.R + cost.G + cost.C + cost.X * x + extra;
   const doCast = (withPay) => {
     closeDialog();
@@ -81,6 +82,7 @@ export function CastDialog({ iid, opts, sel: sel0 }) {
         ${cost.X ? html`<label class="row">X = <div class="stepper"><button onClick=${() => setX(Math.max(0, x - 1))}>−</button><input type="number" value=${x} onInput=${e => setX(Math.max(0, +e.target.value))} /><button onClick=${() => setX(x + 1)}>+</button></div></label>` : ''}
         ${multikick ? html`<label class="row">Times kicked <div class="stepper"><button onClick=${() => setKicks(Math.max(0, kicks - 1))}>−</button><input type="number" value=${kicks} onInput=${e => setKicks(Math.max(0, +e.target.value))} /><button onClick=${() => setKicks(kicks + 1)}>+</button></div></label>` : ''}
         ${warn ? html`<div class="warn">Normally sorcery speed: your main phase, with an empty stack.</div>` : ''}
+        ${tprob ? html`<div class="warn">${tprob} Normally you can't cast it.</div>` : ''}
         ${helpKind ? html`<div class="helpers"><div class="note">${helpKind === 'delve' ? 'Delve: click graveyard cards to exile. Each pays {1}.' : helpKind === 'convoke' ? 'Convoke: click creatures to tap. Each pays {1} or one mana of its color.' : 'Improvise: click artifacts to tap. Each pays {1}.'}</div><div class="helper-list">${helperOpts.map(h => html`<button class=${'chip' + (used.includes(h) ? ' on' : '')} onMouseEnter=${e => hover(e, { iid: h, c: s.cards[h], d: def(s.cards[h]) })} onMouseLeave=${() => unhover()} onClick=${() => setHelpers(used.includes(h) ? used.filter(x => x !== h) : [...used, h])}>${shortName(def(s.cards[h]).name)}</button>`)}</div></div>` : ''}
         ${!helpKind && /Escalate|additional cost|As an additional cost/.test(d.text || '') && !(s.auto && A.cardIsScripted(d.name)) ? html`<div class="note">This card has extra or alternative costs (escalate, discard…). Handle those by hand, then cast without auto-pay if needed.</div>` : ''}
         <div class="paybox">${pay ? html`<div class="pay-ok">Will tap: ${pay.sources.map(sx => html`<span class="chip">${shortName(def(s.cards[sx.iid]).name)}<small>${sx.color}${sx.sacrifice ? ' · sac' : ''}${sx.pain ? ' · 1 dmg' : ''}</small></span>`)}${Object.values(pay.pool || {}).some(v => v) ? html`<span class="chip">mana pool</span>` : ''}${!pay.sources.length && !Object.values(pay.pool || {}).some(v => v) ? 'nothing (free)' : ''}</div>` : html`<div class="warn">Not enough untapped mana sources for this cost.</div>`}</div>
@@ -91,7 +93,7 @@ export function CastDialog({ iid, opts, sel: sel0 }) {
     <div class="actions">
       <button class="btn" onClick=${closeDialog}>Cancel</button>
       <button class="btn" onClick=${() => doCast(false)} title="Put it on the stack without tapping anything; tap your sources yourself.">Cast, I'll pay by hand</button>
-      <button class="btn primary" disabled=${!pay} onClick=${() => doCast(true)}>Pay & cast</button>
+      <button class=${'btn' + (tprob ? '' : ' primary')} disabled=${!pay} onClick=${() => doCast(true)}>${tprob ? 'Pay & cast anyway' : 'Pay & cast'}</button>
     </div>
   </${Modal}>`;
 }
@@ -105,9 +107,10 @@ export function playLand(c) {
 }
 
 // ================= activated abilities =================
-export async function activate(c, ab) {
+export async function activate(c, ab, opts = {}) {
   const s = st(); const p = me(); const d = def(c);
   if (ab.mana) return tapForMana(c);
+  if (!opts.force && !ab.keyword) { const tprob = A.targetProblem(s, p, c, { actText: ab.text }); if (tprob) return openDialog('confirm', { title: 'Activate ' + shortName(d.name), text: tprob, ok: 'Activate anyway', onOk: () => activate(c, ab, { force: true }) }); }
   const costStr = ab.cost || '';
   const manaPart = (costStr.match(/\{[^T}][^}]*\}/g) || []).filter(x => x !== '{T}' && x !== '{Q}').join('');
   const pc = parseCost(manaPart);
@@ -174,7 +177,7 @@ export async function keywordAbility(c, kw, cost) {
   }
   if (kw === 'Foretell') {
     const pay = E.autoPay(s, p, parseCost('{2}'), 0);
-    send({ t: 'move', iids: [c.iid], to: 'exile', faceDown: true, verb: 'foretells a card', pay: pay || undefined });
+    send({ t: 'move', iids: [c.iid], to: 'exile', faceDown: true, verb: 'foretells', pay: pay || undefined });
     return;
   }
 }
@@ -235,7 +238,7 @@ export function ZoneDialog({ owner, zone, cardMenu }) {
   const title = `${s.players[owner].name} — ${{ graveyard: 'Graveyard', exile: 'Exile', command: 'Command zone', library: 'Library' }[zone]} (${ids.length})`;
   return html`<${Modal} title=${title} onClose=${closeDialog} wide>
     ${ids.length ? '' : html`<p class="hint">Empty.</p>`}
-    <div class="grid-cards">${ids.map(i => { const c = s.cards[i]; const hide = c.exiledFaceDown && c.owner !== me(); return html`<div class="gcard" onClick=${e => cardMenu(e, c)} onMouseEnter=${e => !hide && hover(e, { iid: i, c, d: def(c) })} onMouseLeave=${() => unhover()}><${CardImg} c=${c} d=${def(c)} back=${hide} />${c.exiledFaceDown ? html`<span class="fd">face down</span>` : ''}</div>`; })}</div>
+    <div class="grid-cards">${ids.map(i => { const c = s.cards[i]; const hide = c.exiledFaceDown && c.owner !== me(); return html`<div class="gcard" data-iid=${i} onClick=${e => cardMenu(e, c)} onMouseEnter=${e => !hide && hover(e, { iid: i, c, d: def(c) })} onMouseLeave=${() => unhover()}><${CardImg} c=${c} d=${def(c)} back=${hide} />${c.exiledFaceDown ? html`<span class="fd">face down</span>` : ''}</div>`; })}</div>
     <p class="hint">Click a card for options. Newest first.</p>
   </${Modal}>`;
 }
