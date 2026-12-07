@@ -15,7 +15,7 @@ async def main():
         await pg.click('button:has-text("Create")'); await pg.wait_for_timeout(600)
         for i in range(3):
             await (await pg.query_selector_all('button:has-text("Sit here")'))[0].click(); await pg.wait_for_timeout(200)
-        await pg.click('.auto-toggle input'); await pg.wait_for_timeout(300)
+        pass  # automation is on by default
         await pg.click('button:has-text("Shuffle up")'); await pg.wait_for_timeout(1200)
         await pg.evaluate("(async()=>{const g=window.__bt.getG(); for (const i of [0,1,2]) await g.send({t:'keep', p:i, bottom:[]});})()"); await pg.wait_for_timeout(500)
         info = await pg.evaluate("(()=>{const st=window.__bt.getG().state; return {auto: st.auto, decks: st.players.map(p=>p.deck)}})()")
