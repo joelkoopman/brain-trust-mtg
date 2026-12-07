@@ -1,7 +1,7 @@
 // App shell: sign-in, lobby, seating, records, admin.
 import { render } from 'preact';
 import { useState, useEffect, useMemo } from 'preact/hooks';
-import { html, Modal, SEAT_COLORS, DECK_ACCENT, CardImg } from './ui_parts.js';
+import { html, Modal, SEAT_COLORS, DECK_ACCENT, CardImg, deckSeries } from './ui_parts.js';
 import { setDB, DB, legalCommanders, shortName } from './cards.js';
 import { initNet, net } from './net.js';
 import { GameController, ui, useStore, rand32 } from './store.js';
@@ -104,7 +104,7 @@ function Seating({ g, meta, user }) {
           <div class="sc-body">
             <div class="sc-name"><i class="dot" style=${{ background: SEAT_COLORS[i] }}></i>${isMine && local ? html`<input value=${s.name} onInput=${e => net.setSeat(g.id, i, { ...s, name: e.target.value })} />` : s.name}</div>
             ${isMine ? html`
-              <label>Deck<select value=${s.deck} onChange=${e => { const d = e.target.value; net.setSeat(g.id, i, { ...s, deck: d, commander: DB.decks[d].commander }); }}>${Object.keys(DB.decks).map(d => html`<option value=${d}>${d}</option>`)}</select></label>
+              <label>Deck<select value=${s.deck} onChange=${e => { const d = e.target.value; net.setSeat(g.id, i, { ...s, deck: d, commander: DB.decks[d].commander }); }}>${[...new Set(Object.values(DB.decks).map(deckSeries))].map(ser => html`<optgroup label=${ser}>${Object.keys(DB.decks).filter(d => deckSeries(DB.decks[d]) === ser).map(d => html`<option value=${d} selected=${d === s.deck}>${d}</option>`)}</optgroup>`)}</select></label>
               <label>Commander<select value=${s.commander} onChange=${e => net.setSeat(g.id, i, { ...s, commander: e.target.value })}>${legalCommanders(DB.decks[s.deck]).map(c => html`<option value=${c}>${c}</option>`)}</select></label>
               <button class="btn small ghost" onClick=${() => net.setSeat(g.id, i, null)}>Leave seat</button>`
             : html`<div>${s.deck}</div><div class="hint">${s.commander}</div>`}

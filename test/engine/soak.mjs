@@ -1,12 +1,12 @@
 // Computer-played games: random legal-ish moves with automation on; catches crashes, script errors and replay drift.
 import { E, A, game, resolveAll, defaultAnswer } from './harness.mjs';
 import { def, isType } from '../../app/src/cards.js';
-const decksAll = ['Counter Blitz', 'Limit Break', 'Revival Trance', 'Scions & Spellcraft'];
+const decksAll = process.env.DECKS === 'all' ? ['Counter Blitz', 'Limit Break', 'Revival Trance', 'Scions & Spellcraft', 'Forces of the Imperium', 'Necron Dynasties', 'The Ruinous Powers', 'Tyranid Swarm'] : process.env.DECKS === '40k' ? ['Forces of the Imperium', 'Necron Dynasties', 'The Ruinous Powers', 'Tyranid Swarm'] : ['Counter Blitz', 'Limit Break', 'Revival Trance', 'Scions & Spellcraft'];
 let problems = 0, totalActions = 0, scripted = 0, autoLogs = 0, trigRes = 0, decisions = 0;
 function rnd(seed) { let a = seed >>> 0; return () => { a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
 for (let gi = +(process.argv[3] || 0); gi < +(process.argv[2] || 12); gi++) {
   const R = rnd(1000 + gi);
-  const decks = [0, 1, 2].map(k => k === 0 ? decksAll[gi % 4] : decksAll[Math.floor(R() * 4)]);
+  const decks = [0, 1, 2].map(k => k === 0 ? decksAll[gi % decksAll.length] : decksAll[Math.floor(R() * decksAll.length)]);
   const g = game(decks, true, process.env.QUICK === '1');
   const st = g.st;
   const answerRandom = (d) => { const v = defaultAnswer(g, d); const s = d.spec;

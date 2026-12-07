@@ -312,7 +312,7 @@ function handMenu(st, c, me) {
   if (land) items.push({ label: 'Play land', primary: true, onClick: () => playLand(c) });
   else items.push({ label: 'Cast…', primary: true, onClick: () => startCast(c) });
   if (d.layout === 'adventure') items.push({ label: `Cast ${d.faces[1].name} (adventure)…`, onClick: () => startCast(c, 'adventure') });
-  for (const ab of activatedAbilities(d)) if (['Ninjutsu', 'Mountaincycling', 'Plainscycling', 'Basic landcycling', 'Foretell'].includes(ab.keyword)) items.push({ label: `${ab.keyword} ${ab.cost}`, onClick: () => keywordAbility(c, ab.keyword, ab.cost) });
+  for (const ab of activatedAbilities(d)) if (['Ninjutsu', 'Foretell'].includes(ab.keyword) || /cycling$/i.test(ab.keyword || '')) items.push({ label: `${ab.keyword} ${ab.cost}`, onClick: () => keywordAbility(c, ab.keyword, ab.cost) });
   if (/Foretell/.test(d.text || '') && !items.some(i => /Foretell/.test(i.label))) items.push({ label: 'Foretell ({2}, exile face down)', onClick: () => keywordAbility(c, 'Foretell', '{2}') });
   items.push({ sep: true },
     { label: 'Discard', onClick: () => send({ t: 'move', iids: [c.iid], to: 'graveyard', verb: 'discards' }) },
