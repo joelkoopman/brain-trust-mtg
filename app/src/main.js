@@ -153,7 +153,8 @@ function Admin() {
 }
 
 (async () => {
-  const db = await fetch('carddb.json').then(r => r.json());
+  const ver = (() => { try { return new URL(import.meta.url).searchParams.get('v') || ''; } catch { return ''; } })();
+  const db = await fetch('carddb.json' + (ver ? '?v=' + ver : '')).then(r => r.json());
   setDB(db);
   await initNet();
   window.__bt = { ui, getG, net, suggestions, E: Eng, A: Auto, cardType: c => (DB.cards[c.name] || {}).type || '' };
