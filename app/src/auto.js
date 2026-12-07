@@ -451,7 +451,8 @@ function runCtx(st, it, answers) {
     castFree(iid) { E.castSpell(st, { p: me, iid, free: true, sfx: 'f' + it.id }); },
     // a copy of a card, cast as a spell (it stops existing when it leaves the stack)
     castCopy(name) { const iid = E.newCardPublic(st, { name, owner: me, ctrl: me, zone: 'exile', token: 'copy', copyOf: name }); st.z[me].exile.push(iid); E.castSpell(st, { p: me, iid, free: true, sfx: 'c' + it.id }); },
-    copyToken(name, n = 1, ctrl = me, except) { const made = []; for (let k = 0; k < n; k++) { const iid = E.newCardPublic(st, { name, owner: ctrl, ctrl, zone: 'none', token: 'copy', copyOf: name, copyExcept: except || null }); E.move(st, iid, 'battlefield', { ctrl, copyExcept: except || null }); made.push(iid); } if (made.length) L(`${E.pname(st, ctrl)} creates ${n > 1 ? n + ' tokens that are copies' : 'a token copy'} of ${shortName(name)}`); return made; },
+    copyToken(name, n = 1, ctrl = me, except) { return E.tokenBatch(st, () => ctx.copyToken1(name, n, ctrl, except)); },
+    copyToken1(name, n = 1, ctrl = me, except) { const made = []; for (let k = 0; k < n; k++) { const iid = E.newCardPublic(st, { name, owner: ctrl, ctrl, zone: 'none', token: 'copy', copyOf: name, copyExcept: except || null }); E.move(st, iid, 'battlefield', { ctrl, copyExcept: except || null }); made.push(iid); } if (made.length) L(`${E.pname(st, ctrl)} creates ${n > 1 ? n + ' tokens that are copies' : 'a token copy'} of ${shortName(name)}`); return made; },
     attach(eq, to) { const e = C(st, eq?.iid ?? eq), t = C(st, to?.iid ?? to); if (!e || !t || e.zone !== 'battlefield' || t.zone !== 'battlefield') return; e.attachedTo = t.iid; L(`${shortName(E.cname(st, e.iid))} is attached to ${shortName(E.cname(st, t.iid))}`); },
     phaseOut(c) { E.phaseOut(st, c?.iid ?? c); },
     winGame(p = me, why) { L(`${E.pname(st, p)} wins${why ? ' — ' + why : ''}`, p); E.endGame(st, p, why || 'card effect'); },

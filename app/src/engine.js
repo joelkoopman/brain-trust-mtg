@@ -73,6 +73,7 @@ export function kwOf(st, c) {
       if (e.ctrl === c.ctrl && e.iid !== c.iid && isCreature(st, c)) {
         if (en === 'Old One Eye') k.add('trample');
         if (en === 'Bloodcrusher of Khorne') k.add('trample');
+        if (en === 'Inquisitor Greyfax') k.add('vigilance');
         if (en === 'Herald of Slaanesh' && /\bDemon\b/.test(d.type || '')) k.add('haste');
         if (en === 'Winged Hive Tyrant' && Object.values(c.counters || {}).some(v => v > 0)) { k.add('flying'); k.add('haste'); }
         if (en === 'Skorpekh Lord' && e.ctrl === c.ctrl && e.iid !== c.iid && isArtifactNow(st, c)) k.add('menace');
@@ -81,6 +82,7 @@ export function kwOf(st, c) {
         if (en === 'Deathleaper, Terror Weapon' && c.enteredTurn === st.turn.n) k.add('double strike');
       } }
     if (d.name === 'Deathleaper, Terror Weapon' && c.enteredTurn === st.turn.n) k.add('double strike');
+    if (st.auto && c.loseIndEot === st.turn.n) k.delete('indestructible');
     if (lostAbilities(st, c)) return new Set();
   }
   if (d.name === 'Cid, Freeflier Pilot' && st.turn.active === c.ctrl) k.add('flying');
@@ -91,6 +93,7 @@ export function isArtifactNow(st, c) {
   if (!c) return false; const d = def(c); if (isType(d, 'Artifact')) return true;
   if (!st.auto) return false;
   if (c.necrodermis) return true;
+  if (c.zone === 'battlefield' && (c.counters?.['+1/+1'] || 0) > 0 && st.bf.some(a => { const e = C(st, a); return e && e.ctrl === c.ctrl && def(e).name === 'The Flesh Is Weak'; })) return true;
   if (isType(d, 'Creature') && st.bf.some(a => { const e = C(st, a); return e && def(e).name === 'Biotransference' && e.ctrl === (c.zone === 'battlefield' ? c.ctrl : c.owner); })) return true;
   return false;
 }
@@ -117,10 +120,13 @@ export function pt(st, c) {
     if (st.auto && n === 'Clamavus') { const k = cn['+1/+1'] || 0; p += k; t += k; }
     if (st.auto && n === 'Skorpekh Lord' && e.iid !== c.iid && isArtifactNow(st, c)) p += 1;
     if (st.auto && n === "Drach'Nyen" && e.attachedTo === c.iid) p += e.drachPower || 0;
+    if (st.auto && n === 'Ultramarines Honour Guard' && e.iid !== c.iid) { p += 1; t += 1; }
+    if (st.auto && n === 'Inquisitor Greyfax' && e.iid !== c.iid) p += 1;
     if (st.auto && n === 'Caged Sun' && e.chosenColor && (d.colors || []).includes(e.chosenColor)) { p += 1; t += 1; }
     if (st.auto && n === 'Cranial Plating' && e.attachedTo === c.iid) p += st.bf.filter(b => { const x = C(st, b); return x && x.ctrl === e.ctrl && isArtifactNow(st, x); }).length;
     if (st.auto && n === 'Icon of Ancestry' && e.chosenType && new RegExp('\\b' + e.chosenType + '\\b').test(d.type || '')) { p += 1; t += 1; }
   }
+  if (st.auto && st.bf.some(a => def(C(st, a))?.name === 'The Flesh Is Weak') && !isArtifactNow(st, c)) { p -= 1; t -= 1; }
   return [p, t];
 }
 function colorsAmong(st, pl) { const s = new Set(); for (const a of st.bf) { const e = C(st, a); if (e.ctrl === pl) (def(e).colors || []).forEach(x => s.add(x)); } return s.size; }
@@ -197,6 +203,7 @@ function leaveBattlefield(st, c, to) {
       if (tr.ev === 'anyCreatureDies') pushTrigger(st, e, tr, `${shortName(cname(st, c.iid))} died`, { oncePerTurn: /only once each turn/.test(tr.text), data: subj });
     } }
     if (st.auto && kwOf(st, c).has('undying') && !(c.counters?.['+1/+1'] > 0)) pushTrigger(st, c, 'Undying — return it to the battlefield with a +1/+1 counter on it.', 'died', { sc: { card: '__generic', key: 'undying' }, data: subj });
+    if (st.auto) fireAll(st, 'oppCreatureDies', e => e.ctrl !== c.ctrl, `${shortName(cname(st, c.iid))} died`, { ...subj, player: c.ctrl });
     if (st.auto && (c.counters?.infection || 0) > 0) fireAll(st, 'infectedDies', e => e.iid !== c.iid, `${shortName(cname(st, c.iid))} died with an infection counter`, subj);
     if (st.auto) for (const a of st.bf) { const e = C(st, a); if (e && e.attachedTo === c.iid) for (const tr of triggers(def(e))) if (tr.ev === 'equippedDies') pushTrigger(st, e, tr, `${shortName(cname(st, c.iid))} died`, { data: subj }); }
     if (st.auto && c.blitzed) pushTrigger(st, c, 'Blitz — when this creature dies, draw a card.', 'died', { sc: { card: '__generic', key: 'blitzDraw' }, data: subj });
@@ -247,6 +254,7 @@ function enterBattlefield(st, c, opts) {
   if (opts.quiet) return;
   const put = Object.fromEntries(Object.entries(add).filter(([k, v]) => v > 0 && k !== 'lore'));
   if (st.auto && Object.keys(put).length) notePut(st, c, put, c.ctrl);
+  if (st.auto && c.token) { if (st.tokenBatch) st.tokenBatch.made.push(c.ctrl); else fireAll(st, 'tokensEnter', e => e.ctrl === c.ctrl, 'tokens entered', { subject: c.iid }); }
   if (st.auto && isCreature(st, c)) { st.creatureEntered = st.creatureEntered || {}; st.creatureEntered[c.ctrl] = st.turn.n; c.enteredTurn = st.turn.n; }
   // triggers
   fireCard(st, c, 'etb');
@@ -500,6 +508,7 @@ function declareAttackers(st, a) {
   for (const i of ids) { const c = C(st, i); fireCard(st, c, 'attack', undefined, { defender: +atk[i] }); for (const b of st.bf) { const e = C(st, b); if (e.attachedTo === i) for (const tr of triggers(def(e))) if (tr.ev === 'equippedAttack') pushTrigger(st, e, tr, `${shortName(cname(st, i))} attacked`, { data: { subject: i, defender: +atk[i] } }); }
     if (st.auto && c.isCmd) fireAll(st, 'cmdEntersOrAttacks', e => e.ctrl === c.ctrl, `${shortName(cname(st, i))} attacked`, { subject: i }); }
   if (st.auto && ids.some(i => /\bBird\b/.test(def(C(st, i)).type || ''))) fireAll(st, 'attackBirds', e => e.ctrl === a.p, 'attacked with Birds');
+  if (st.auto) for (const i of ids) { const c = C(st, i); if ((c.eot || []).some(m => m.launchFleet)) pushTrigger(st, c, 'Whenever this creature attacks, create a 1/1 white Soldier creature token that\'s tapped and attacking.', 'attacked', { sc: { card: 'Launch the Fleet', key: 'attackToken' }, data: { defender: +atk[i] } }); }
   if (st.auto) for (const b of st.bf) { const e = C(st, b); if (!e || def(e).name !== 'Genestealer Locus') continue; for (const i of ids) { const ac = C(st, i); if (+atk[i] === e.ctrl) ac.eot.push({ p: -1, t: 0 }); else if (ac.ctrl !== e.ctrl) ac.eot.push({ p: 0, t: 1 }); } log(st, e.ctrl, 'Neurotraumal Rod: creatures attacking ' + pname(st, e.ctrl) + ' get -1/-0, creatures attacking their opponents get +0/+1', { auto: true }); }
   if (st.auto) { const nOpp = new Set(Object.values(atk).map(Number)).size; for (const i of ids) { const c = C(st, i); if (kwOf(st, c).has('melee')) pushTrigger(st, c, `Melee — this creature gets +1/+1 until end of turn for each opponent you attacked (${nOpp}).`, 'attacked', { sc: { card: '__generic', key: 'melee' }, data: { n: nOpp, subject: i } }); } }
   for (const b of st.bf.slice()) { const e = C(st, b); if (e.ctrl !== a.p) continue; for (const tr of triggers(def(e))) {
@@ -637,6 +646,7 @@ function sba(st) {
   }
 }
 function playerLoses(st, i, why) {
+  if (st.auto) { const gt = st.bf.map(a => C(st, a)).find(e => e && e.ctrl === i && def(e).name === 'The Golden Throne'); if (gt) { move(st, gt.iid, 'exile'); st.players[i].life = 1; log(st, i, `Arcane Life-support: ${pname(st, i)} exiles The Golden Throne instead of losing; life becomes 1`, { big: true }); return; } }
   const p = st.players[i]; p.lost = true; p.why = why; p.monarch = false;
   log(st, i, `${p.name} is out — ${why}.`, { big: true });
   for (const a of st.bf.slice()) { const c = C(st, a); if (!c) continue; if (c.owner === i) { removeFrom(st, c); c.zone = 'gone'; } else if (c.ctrl === i) c.ctrl = c.owner; }
@@ -1035,7 +1045,9 @@ export function tokenIdByName(name, hint) {
   if (hint) { const h = all.find(([, v]) => hint(v)); if (h) return h[0]; }
   return all.length ? all[0][0] : null;
 }
-export function createToken(st, p, tokenId, n = 1, opts = {}) {
+export function tokenBatch(st, fn) { if (!st.auto || st.tokenBatch) return fn(); st.tokenBatch = { made: [] }; let r; try { r = fn(); } finally { const ps = [...new Set(st.tokenBatch.made)]; st.tokenBatch = null; for (const q of ps) fireAll(st, 'tokensEnter', e => e.ctrl === q, 'tokens entered', {}); } return r; }
+export function createToken(st, p, tokenId, n = 1, opts = {}) { return tokenBatch(st, () => createToken1(st, p, tokenId, n, opts)); }
+function createToken1(st, p, tokenId, n = 1, opts = {}) {
   const made = [];
   for (let k = 0; k < n; k++) {
     const props = { name: DB.tokens[tokenId]?.name || 'Token', owner: p, ctrl: p, zone: 'none', token: tokenId };
