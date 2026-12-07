@@ -323,7 +323,7 @@ function runCtx(st, it, answers) {
     random: n => Math.floor(rand(st) * n),
     // ---- asking
     ask(who, spec) { if (k < answers.length) return answers[k++]; throw new Pause(who, spec); },
-    may(prompt, who = me) { return !!ctx.ask(who, { type: 'yesno', prompt }); },
+    may(prompt, who = me, show) { return !!ctx.ask(who, show && show.length ? { type: 'yesno', prompt, show } : { type: 'yesno', prompt }); },
     pick(prompt, options, who = me) { const v = ctx.ask(who, { type: 'pick', prompt, options }); return options.some(o => o.v === v) ? v : options[0]?.v; },
     chooseCards(o) {
       const opts = o.options.filter(i => C(st, i));
@@ -459,6 +459,8 @@ function runCtx(st, it, answers) {
     becomeMonarch(p = me) { E.setMonarch(st, p); L(`${E.pname(st, p)} becomes the monarch`, p); },
     gainControl(c, p, opts = {}) { const x = C(st, c?.iid ?? c); if (!x || x.ctrl === p) return; const prev = x.ctrl; x.ctrl = p; x.sick = true; if (opts.whileSrc) { const w = C(st, opts.whileSrc); x.ctrlWhile = { src: opts.whileSrc, zc: w?.zc, ctrl: p, prev }; } L(`${E.pname(st, p)} gains control of ${shortName(E.cname(st, x.iid))}`); },
     reflexive(key, data = {}, text) { const c = C(st, it.iid) || { iid: it.iid, ctrl: me, owner: me, name: it.src }; E.pushTrigger(st, c, text || 'When you do…', shortName(it.src), { sc: { card: it.sc.card, key }, data: { ...ctx.data, ...data }, ctrl: me }); },
+    bottomRandom(ids) { const arr = ids.filter(i => C(st, i)); for (let i = arr.length - 1; i > 0; i--) { const j = Math.floor(rand(st) * (i + 1)); [arr[i], arr[j]] = [arr[j], arr[i]]; } for (const i of arr) E.move(st, i, 'library', { pos: 'bottom' }); if (arr.length) L(`${arr.length} card${arr.length > 1 ? 's go' : ' goes'} to the bottom of the library in a random order`); },
+    revealUntil(p, test) { const lib = st.z[p].library; const seen = []; let hit = null; while (lib.length) { const top = lib[lib.length - 1]; E.move(st, top, 'exile'); seen.push(top); if (test(C(st, top))) { hit = top; break; } } if (seen.length) L(`${E.pname(st, p)} reveals ${seen.map(i => shortName(def(C(st, i)).name)).join(', ')}`, p); return { hit, rest: seen.filter(i => i !== hit) }; },
     atNextEnd(key, data = {}, text, why) { st.delayedEnd = st.delayedEnd || []; st.delayedEnd.push({ iid: it.iid, card: it.sc.card, key, data, ctrl: me, text: text || 'Delayed trigger', why }); },
     delayed(c, key, data = {}, text, why) { const x = C(st, c?.iid ?? c) || { iid: c, ctrl: me, owner: me }; E.pushTrigger(st, x, text || 'Delayed trigger', why || shortName(it.src), { sc: { card: it.sc.card, key }, data, ctrl: me }); },
   });

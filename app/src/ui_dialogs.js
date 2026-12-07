@@ -20,6 +20,7 @@ export function castOptions(c) {
   if (z === 'hand' || z === 'command' || z === 'exile' || z === 'graveyard') opts.push({ key: 'normal', label: z === 'graveyard' ? 'Cast from graveyard' : z === 'exile' ? 'Cast from exile' : 'Cast', face: d.layout === 'adventure' ? 0 : undefined });
   if (d.layout === 'adventure' && d.faces) opts.push({ key: 'adventure', label: `Cast ${d.faces[1].name} (adventure)`, face: 1 });
   if (/Flashback/.test(t) && z === 'graveyard') opts.unshift({ key: 'flashback', label: 'Flashback', alt: 'flashback' });
+  else if (z === 'graveyard' && st().auto && st().pastInFlames?.[c.owner] === st().turn.n && /Instant|Sorcery/.test(d.type || '')) opts.unshift({ key: 'flashback', label: 'Flashback (Past in Flames)', alt: 'flashback' });
   if (/Blitz/.test(t) && (z === 'hand' || (z === 'graveyard' && /cast this card from your graveyard using its blitz/.test(t)))) opts.push({ key: 'blitz', label: 'Blitz (haste, sacrifice at end step, draw when it dies)', alt: 'blitz' });
   if (/Foretell/.test(t) && z === 'exile' && c.exiledFaceDown) opts.unshift({ key: 'foretell', label: 'Cast foretold card', alt: 'foretell' });
   if (/Overload/.test(t)) opts.push({ key: 'overload', label: 'Overload', alt: 'overload' });

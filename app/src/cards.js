@@ -187,6 +187,11 @@ export function triggers(d) {
     if (/^Whenever equipped creature dies/.test(l)) { add2('equippedDies', raw); continue; }
     if (/^Whenever a legendary creature you control enters/.test(l)) { add2('legendaryEnters', raw); continue; }
     if (/^Whenever this Vehicle becomes crewed/.test(l)) { add2('crewed', raw); continue; }
+    if (/^Whenever a land you control enters from anywhere other than your hand or you cast a spell from anywhere other than your hand/.test(l)) { add2('castNotFromHand', raw); add2('landNotFromHand', raw); continue; }
+    if (/^Whenever you cast a spell from anywhere other than your hand, (?:this creature|it) deals/.test(l)) { add2('castNotFromHand', raw); continue; }
+    if (/^Whenever another Demon you control enters/.test(l)) { add2('creatureEnters', raw, { other: true }); continue; }
+    if (/^When enchanted creature dies/.test(l)) { add2('equippedDies', raw); continue; }
+    if (/^At the beginning of each opponent's upkeep/.test(l)) { add2('upkeep', raw, { whose: 'opp' }); continue; }
     if (/is put into a graveyard from the battlefield or is put into exile from the battlefield/.test(l) && /^Whenever (?:this creature or another nontoken artifact you control|an artifact)/.test(l)) { add2('artifactLeaves', raw); continue; }
     if (/^Whenever (?:another nontoken artifact creature or Vehicle you control|an artifact you control) enters/.test(l)) { add2('artifactEnters', raw); continue; }
     if (/^Whenever you cast an artifact spell/.test(l)) { add2('castArtifact', raw); continue; }
