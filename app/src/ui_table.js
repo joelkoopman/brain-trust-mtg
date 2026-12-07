@@ -10,6 +10,7 @@ import { ResolveHelper } from './ui_helper.js';
 import { JudgePanel } from './ui_judge.js';
 import { DecisionPanel, decisionClick, isLegalTarget, isChosenTarget, autoTag } from './ui_auto.js';
 import * as A from './auto.js';
+import { KwKeyButton } from './ui_kw.js';
 
 let G = null;
 const send = a => G.send(a);
@@ -374,6 +375,7 @@ function zoneCardMenu(st, c, me) {
     if (!isType(d, 'Land')) items.push({ label: 'Cast it…', primary: true, onClick: () => { closeDialog(); startCast(c); } });
     else items.push({ label: 'Play land', onClick: () => { closeDialog(); playLand(c); } });
     for (const ab of activatedAbilities(d)) if (['Unearth'].includes(ab.keyword) && z === 'graveyard') items.push({ label: `Unearth ${ab.cost}`, onClick: () => { closeDialog(); keywordAbility(c, 'Unearth', ab.cost); } });
+    if (z === 'graveyard' && st.auto && st.ghostArk?.[c.owner] === st.turn.n && isType(d, 'Creature') && E.isArtifactNow(st, c)) items.push({ label: 'Unearth {3}', note: 'Ghost Ark', onClick: () => { closeDialog(); keywordAbility(c, 'Unearth', '{3}'); } });
     if (z === 'graveyard' && mineOwner) for (const ab of activatedAbilities(d)) if (!ab.keyword && /from your graveyard/.test(ab.effect || ab.text)) items.push({ label: `Activate: ${ab.cost}`, note: 'return it', onClick: () => { closeDialog(); activate(c, ab); } });
     items.push({ label: 'Return to hand', onClick: () => { closeDialog(); send({ t: 'move', iids: [c.iid], to: 'hand', verb: 'returns to hand:' }); } },
       { label: 'Put onto the battlefield', onClick: () => { closeDialog(); send({ t: 'move', iids: [c.iid], to: 'battlefield', ctrl: me }); } },
@@ -433,7 +435,7 @@ function Hand({ st, me }) {
   return html`<div class="hand"><div class="hand-cards" style=${{ '--n': n }}>
     ${ids.map((iid, k) => html`<div class=${'hslot' + (ui.get().dropOver === iid ? ' drop-over' : '')} style=${{ '--k': k }} key=${iid} ...${dragProps('hand', ids, iid)}><${Card} st=${st} c=${st.cards[iid]} size="l" onClick=${(e, c) => onCardClick(e, c, st, me)} extraClass=${[isPicked('card', iid) && 'picked', canPlayNow(st, me, st.cards[iid]) && 'playable'].filter(Boolean).join(' ')} /></div>`)}
     ${!n ? html`<div class="hand-empty">No cards in hand</div>` : ''}
-  </div><div class="hand-count">${n} in hand · ${st.z[me].library.length} in library<small>Drag cards to rearrange</small></div></div>`;
+  </div><div class="hand-count"><${KwKeyButton} />${n} in hand · ${st.z[me].library.length} in library<small>Drag cards to rearrange</small></div></div>`;
 }
 
 // ---------------------------------------------------------------- stack

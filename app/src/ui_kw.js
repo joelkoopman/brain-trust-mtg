@@ -1,6 +1,7 @@
 // At-a-glance ability icons for creatures on the battlefield. Icons show what the creature has right now
 // (printed, from equipment, from other permanents, or until end of turn); borrowed ones are drawn in gold.
 import { h } from 'preact';
+import { useState, useEffect } from 'preact/hooks';
 import htm from 'htm';
 import { def, shortName, keywords, grantsFromAttachment } from './cards.js';
 import * as E from './engine.js';
@@ -88,4 +89,37 @@ export function KwLegend({ st, c }) {
   const icons = kwIcons(st, c, true);
   if (!icons.length) return null;
   return html`<div class="kw-legend">${icons.map(i => html`<span class="kwl"><span class=${'kw' + (i.granted ? ' granted' : '') + (i.k === 'sick' ? ' sick' : '')}><${Glyph} k=${i.k} n=${i.n} /></span><span>${i.k === 'sick' ? "Summoning sick (can't attack or tap yet)" : i.label}${i.granted ? html`<em>${i.src ? (i.src === 'this turn' ? ' · this turn' : ' · from ' + i.src) : ' · granted'}</em>` : ''}</span></span>`)}</div>`;
+}
+
+// The full key: a button by the hand that opens a list of every icon and what it means.
+const MEANING = [
+  ['flying', 'Flying', 'Only creatures with flying or reach can block it.'],
+  ['reach', 'Reach', 'Can block creatures with flying.'],
+  ['menace', 'Menace', 'Has to be blocked by two or more creatures.'],
+  ['unblockable', "Can't be blocked", 'Nothing can block it.'],
+  ['deathtouch', 'Deathtouch', 'Any damage it deals to a creature destroys that creature.'],
+  ['first strike', 'First strike', 'Deals combat damage before creatures without it.'],
+  ['double strike', 'Double strike', 'Deals combat damage twice: with first strikers, then again normally.'],
+  ['trample', 'Trample', 'Combat damage beyond what kills its blockers goes to the player.'],
+  ['lifelink', 'Lifelink', 'Damage it deals also gains its controller that much life.'],
+  ['vigilance', 'Vigilance', "Attacking doesn't tap it, so it can still block."],
+  ['hexproof', 'Hexproof', "Opponents' spells and abilities can't target it."],
+  ['shroud', 'Shroud', "No spell or ability can target it, even its controller's."],
+  ['ward', 'Ward {N}', "When an opponent targets it, their spell or ability is countered unless they pay {N}."],
+  ['indestructible', 'Indestructible', "Damage and \"destroy\" effects don't kill it."],
+  ['sick', 'Summoning sick', "Came under your control this turn: can't attack or use {T} abilities yet."],
+];
+export function KwKeyButton() {
+  const [open, setOpen] = useState(false);
+  useEffect(() => { if (!open) return; const close = e => { if (!e.target.closest || !e.target.closest('.kw-key')) setOpen(false); }; const esc = e => { if (e.key === 'Escape') setOpen(false); }; setTimeout(() => document.addEventListener('click', close), 0); document.addEventListener('keydown', esc); return () => { document.removeEventListener('click', close); document.removeEventListener('keydown', esc); }; }, [open]);
+  return html`<div class="kw-key">
+    <button class="kw-key-btn" onClick=${e => { e.stopPropagation(); setOpen(!open); }} title="What the little icons on creatures mean">
+      <span class="kw"><${Glyph} k="flying" /></span><span class="kw"><${Glyph} k="deathtouch" /></span><span class="kw"><${Glyph} k="trample" /></span> Icon key
+    </button>
+    ${open ? html`<div class="kw-key-panel" onClick=${e => e.stopPropagation()}>
+      <div class="kw-key-head"><b>Icon key</b><button class="x" onClick=${() => setOpen(false)}>×</button></div>
+      ${MEANING.map(([k, name, what]) => html`<div class="kw-key-row"><span class=${'kw' + (k === 'sick' ? ' sick' : '')}><${Glyph} k=${k} n=${k === 'ward' ? 2 : undefined} /></span><div><b>${name}</b><span>${what}</span></div></div>`)}
+      <div class="kw-key-row"><span class="kw granted"><${Glyph} k="trample" /></span><div><b>Gold ring</b><span>Borrowed: it comes from another card (equipment, another creature, or an effect this turn). Hover the creature to see where from.</span></div></div>
+    </div>` : ''}
+  </div>`;
 }

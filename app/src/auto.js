@@ -292,6 +292,8 @@ function baseCtx(st, it) {
     countersTotal: c => Object.values((c && c.counters) || {}).reduce((a, b) => a + (b > 0 ? b : 0), 0),
     hasCounters: c => Object.values((c && c.counters) || {}).some(v => v > 0),
     isModified: c => !!c && E.isModified(st, c),
+    isArtifact: c => E.isArtifactNow(st, c),
+    payGeneric: n => { if (n <= 0) return true; const pay = E.autoPay(st, it.ctrl, { generic: n, W: 0, U: 0, B: 0, R: 0, G: 0, C: 0, X: 0 }, 0, 0); if (!pay || pay.short) return false; E.payManaPublic(st, it.ctrl, pay); return true; },
     // a spell on the stack: an adventure cast as its adventure has the adventure's type and mana value
     spellType: (s, t) => { const c = C(st, s.iid); const d = c && def(c); if (!d) return false; const tl = s.adventure && d.faces ? d.faces[1].type_line : (s.face != null && d.faces ? d.faces[s.face].type_line : d.type); return new RegExp('\\b' + t + '\\b').test(tl || ''); },
     spellMv: s => { const c = C(st, s.iid); const d = c && def(c); if (!d) return 0; if (s.adventure && d.faces) { const pc = parseCost(d.faces[1].mana_cost || ''); return pc.generic + pc.W + pc.U + pc.B + pc.R + pc.G + pc.C; } return E.mvOf(c); },
@@ -457,6 +459,7 @@ function runCtx(st, it, answers) {
     becomeMonarch(p = me) { E.setMonarch(st, p); L(`${E.pname(st, p)} becomes the monarch`, p); },
     gainControl(c, p, opts = {}) { const x = C(st, c?.iid ?? c); if (!x || x.ctrl === p) return; const prev = x.ctrl; x.ctrl = p; x.sick = true; if (opts.whileSrc) { const w = C(st, opts.whileSrc); x.ctrlWhile = { src: opts.whileSrc, zc: w?.zc, ctrl: p, prev }; } L(`${E.pname(st, p)} gains control of ${shortName(E.cname(st, x.iid))}`); },
     reflexive(key, data = {}, text) { const c = C(st, it.iid) || { iid: it.iid, ctrl: me, owner: me, name: it.src }; E.pushTrigger(st, c, text || 'When you do…', shortName(it.src), { sc: { card: it.sc.card, key }, data: { ...ctx.data, ...data }, ctrl: me }); },
+    atNextEnd(key, data = {}, text, why) { st.delayedEnd = st.delayedEnd || []; st.delayedEnd.push({ iid: it.iid, card: it.sc.card, key, data, ctrl: me, text: text || 'Delayed trigger', why }); },
     delayed(c, key, data = {}, text, why) { const x = C(st, c?.iid ?? c) || { iid: c, ctrl: me, owner: me }; E.pushTrigger(st, x, text || 'Delayed trigger', why || shortName(it.src), { sc: { card: it.sc.card, key }, data, ctrl: me }); },
   });
   return ctx;

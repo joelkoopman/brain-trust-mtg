@@ -67,9 +67,12 @@ export function kwOf(st, c) {
         if (en === 'Lightning Greaves') k.add('shroud');
         if (en === 'Summoning Materia') k.add('vigilance');
       }
+      if (en === 'Triarch Stalker' && e.chosenOpp != null && c.attacking != null && +c.attacking === e.chosenOpp) k.add('menace');
       if (e.ctrl === c.ctrl && e.iid !== c.iid && isCreature(st, c)) {
         if (en === 'Old One Eye') k.add('trample');
         if (en === 'Winged Hive Tyrant' && Object.values(c.counters || {}).some(v => v > 0)) { k.add('flying'); k.add('haste'); }
+        if (en === 'Skorpekh Lord' && e.ctrl === c.ctrl && e.iid !== c.iid && isArtifactNow(st, c)) k.add('menace');
+        if (en === 'Cryptothrall' && e.ctrl === c.ctrl && e.iid !== c.iid && isArtifactNow(st, c)) k.add('hexproof');
         if (en === 'Tyranid Prime') k.add('evolve');
         if (en === 'Deathleaper, Terror Weapon' && c.enteredTurn === st.turn.n) k.add('double strike');
       } }
@@ -79,6 +82,13 @@ export function kwOf(st, c) {
   if (d.name === 'Cid, Freeflier Pilot' && st.turn.active === c.ctrl) k.add('flying');
   if (d.name === 'Lyse Hext' && (st.spells[c.ctrl]?.noncreature || 0) >= 2) k.add('double strike');
   return k;
+}
+export function isArtifactNow(st, c) {
+  if (!c) return false; const d = def(c); if (isType(d, 'Artifact')) return true;
+  if (!st.auto) return false;
+  if (c.necrodermis) return true;
+  if (isType(d, 'Creature') && st.bf.some(a => { const e = C(st, a); return e && def(e).name === 'Biotransference' && e.ctrl === (c.zone === 'battlefield' ? c.ctrl : c.owner); })) return true;
+  return false;
 }
 export function isModified(st, c) { return Object.values(c.counters || {}).some(v => v > 0) || st.bf.some(a => C(st, a)?.attachedTo === c.iid && C(st, a).ctrl === c.ctrl); }
 
@@ -101,6 +111,9 @@ export function pt(st, c) {
     if (n === 'Hildibrand Manderville // Gentleman\'s Rise' && c.token && e.iid !== c.iid) { p += 1; t += 1; }
     if (n === "Dancer's Chakrams" && c.isCmd && e.attachedTo && e.attachedTo !== c.iid) { p += 2; t += 2; }
     if (st.auto && n === 'Clamavus') { const k = cn['+1/+1'] || 0; p += k; t += k; }
+    if (st.auto && n === 'Skorpekh Lord' && e.iid !== c.iid && isArtifactNow(st, c)) p += 1;
+    if (st.auto && n === 'Caged Sun' && e.chosenColor && (d.colors || []).includes(e.chosenColor)) { p += 1; t += 1; }
+    if (st.auto && n === 'Cranial Plating' && e.attachedTo === c.iid) p += st.bf.filter(b => { const x = C(st, b); return x && x.ctrl === e.ctrl && isArtifactNow(st, x); }).length;
     if (st.auto && n === 'Icon of Ancestry' && e.chosenType && new RegExp('\\b' + e.chosenType + '\\b').test(d.type || '')) { p += 1; t += 1; }
   }
   return [p, t];
@@ -137,7 +150,7 @@ export function move(st, iid, to, opts = {}) {
   removeFrom(st, c);
   if (st.auto && from === 'graveyard' && to !== 'graveyard' && !c.token) {
     st.leftGy = st.leftGy || {}; st.leftGy[c.owner] = true;
-    if (isType(def(c), 'Creature')) for (const b of st.bf.slice()) { const e = C(st, b); if (!e || e.ctrl !== c.owner || e.lastLeaveGy === st.seq) continue; for (const tr of triggers(def(e))) if (tr.ev === 'leaveGraveyard') { e.lastLeaveGy = st.seq; pushTrigger(st, e, tr, `${shortName(def(c).name)} left the graveyard`); } }
+    for (const b of st.bf.slice()) { const e = C(st, b); if (!e || e.ctrl !== c.owner || e.lastLeaveGy === st.seq) continue; for (const tr of triggers(def(e))) if (tr.ev === 'leaveGraveyard' && (/artifact card/.test(tr.text) ? isArtifactNow(st, c) : isType(def(c), 'Creature'))) { e.lastLeaveGy = st.seq; pushTrigger(st, e, tr, `${shortName(def(c).name)} left the graveyard`); } }
   }
   if (c.token && from === 'battlefield' && to !== 'battlefield') { delete st.cards[iid]; return; }
   if (c.token && to !== 'battlefield' && to !== 'stack') { delete st.cards[iid]; return; }
@@ -164,6 +177,9 @@ function leaveBattlefield(st, c, to) {
   const had = Object.fromEntries(Object.entries(c.counters || {}).filter(([, v]) => v > 0));
   const hadAny = Object.keys(had).length > 0;
   const subj = { subject: c.iid, counters: had, zc: (c.zc || 0) + 1, wasCreature: isCreature(st, c), token: !!c.token, name: d.name, ...(st.auto && isCreature(st, c) ? { power: pt(st, c)[0], type: d.type } : {}) };
+  if (st.auto && (to === 'graveyard' || to === 'exile') && isArtifactNow(st, c)) fireAll(st, 'artifactLeaves', () => true, `${shortName(cname(st, c.iid))} ${to === 'exile' ? 'was exiled' : 'went to a graveyard'}`, { ...subj, ctrl: c.ctrl });
+  if (st.auto && to === 'graveyard' && isCreature(st, c)) { const dt = st.deaths && st.deaths.n === st.turn.n ? st.deaths.k : 0; st.deaths = { n: st.turn.n, k: dt + 1 }; }
+  if (st.auto && to === 'graveyard' && isCreature(st, c) && c.cryptek && c.cryptek.turn === st.turn.n) pushTrigger(st, c, 'When that creature dies this turn, return it to the battlefield tapped under your control.', 'Cryptek', { sc: { card: 'Cryptek', key: 'delayed' }, data: { ...subj, ctrl: c.cryptek.ctrl }, ctrl: c.cryptek.ctrl });
   // dies triggers
   if (to === 'graveyard' && isCreature(st, c)) {
     fireCard(st, c, 'dies');
@@ -216,6 +232,7 @@ function enterBattlefield(st, c, opts) {
   for (const k in ec) add[k] = (add[k] || 0) + ec[k];
   if (opts.extraCounters) for (const k in opts.extraCounters) add[k] = (add[k] || 0) + opts.extraCounters[k];
   if (!c.token && isCreature(st, c) && c.iid) for (const a of st.bf) { const e = C(st, a); if (e.ctrl === c.ctrl && e.iid !== c.iid && def(e).name === "Tromell, Seymour's Butler") add['+1/+1'] = (add['+1/+1'] || 0) + 1; }
+  if (st.auto && d.name === 'Sautekh Immortal' && st.deaths && st.deaths.n === st.turn.n) add['+1/+1'] = (add['+1/+1'] || 0) + st.deaths.k;
   if (st.auto && d.name === 'The Swarmlord') { const casts = Object.values(st.players[c.ctrl]?.tax || {}).reduce((x, y) => x + y, 0); if (casts) add['+1/+1'] = (add['+1/+1'] || 0) + 2 * casts; }
   if (isCreature(st, c) && add['+1/+1']) add['+1/+1'] += hasHardenedScales(st, c.ctrl);
   if (c.kicks) add.charge = c.kicks;
@@ -235,6 +252,7 @@ function enterBattlefield(st, c, opts) {
     if (isLand(c)) fireAll(st, 'oppLandEnters', e => e.ctrl !== c.ctrl, `${shortName(d.name)} entered`, { player: c.ctrl, subject: c.iid });
     if (c.isCmd && isCreature(st, c)) fireAll(st, 'cmdEntersOrAttacks', e => e.ctrl === c.ctrl, `${shortName(d.name)} entered`, { subject: c.iid });
     if (isCreature(st, c) && /Legendary/.test(d.type || '')) fireAll(st, 'legendaryEnters', e => e.ctrl === c.ctrl, `${shortName(d.name)} entered`, { subject: c.iid });
+    if (isArtifactNow(st, c)) fireAll(st, 'artifactEnters', e => e.ctrl === c.ctrl, `${shortName(d.name)} entered`, { subject: c.iid, token: !!c.token, creature: isCreature(st, c), vehicle: /Vehicle/.test(d.type || '') });
     if (c.enteredFrom === 'graveyard' && isCreature(st, c)) fireAll(st, 'fromGyEnters', e => e.ctrl === c.ctrl, `${shortName(d.name)} entered from the graveyard`, { subject: c.iid });
   }
   const sg = sagaChapters(d); if (sg && c.counters.lore) pushTrigger(st, c, `Chapter ${roman(c.counters.lore)} — ${sg.ch[c.counters.lore] || ''}`, 'Saga', { ev: 'saga' + c.counters.lore });
@@ -402,6 +420,7 @@ function enterStep(st, step) {
   if (step === 'endcombat') { for (const a of st.bf) { const c = C(st, a); c.attacking = null; c.blocking = null; } st.combat = null; }
   if (step === 'main2') { for (const a of st.bf.slice()) { const e = C(st, a); if (!e || e.ctrl !== p) continue; for (const tr of triggers(def(e))) if (tr.ev === 'main2') pushTrigger(st, e, tr, 'second main phase'); } }
   if (step === 'end') {
+    if (st.auto && st.delayedEnd && st.delayedEnd.length) { const q = st.delayedEnd; st.delayedEnd = []; for (const x of q) { const host = C(st, x.iid) || { iid: x.iid, ctrl: x.ctrl, owner: x.ctrl }; pushTrigger(st, host, x.text, x.why || 'next end step', { sc: { card: x.card, key: x.key }, data: x.data, ctrl: x.ctrl }); } }
     for (const a of st.bf.slice()) { const e = C(st, a); if (!e) continue; for (const tr of triggers(def(e))) if (tr.ev === 'endStep' && (tr.whose === 'each' || (tr.whose === 'you' && e.ctrl === p) || (tr.whose === 'opp' && e.ctrl !== p))) pushTrigger(st, e, tr, 'end step'); }
     { const m = st.players.findIndex(x => x.monarch && !x.lost); if (m === p) { st.trigN = (st.trigN || 0) + 1; st.stack.push({ id: 't' + st.trigN, kind: 'trigger', iid: null, src: 'The Monarch', ctrl: m, text: 'At the beginning of your end step, draw a card.', why: 'monarch', auto: { draw: 1, who: m } }); } }
     for (const a of st.bf.slice()) { const e = C(st, a); if (e && e.sacEot) pushTrigger(st, e, 'Sacrifice this creature at the beginning of the next end step.', 'end step', st.auto ? { sc: { card: '__generic', key: 'sacEot' }, data: { subject: e.iid, zc: e.zc } } : {}); if (e && e.exileEot) pushTrigger(st, e, 'Exile this creature (unearth/blitz).', 'end step', st.auto ? { sc: { card: '__generic', key: 'exileEot' }, data: { subject: e.iid, zc: e.zc } } : undefined); }
@@ -490,6 +509,7 @@ function declareBlockers(st, a) {
     (st.combat.blockOrder[at] = st.combat.blockOrder[at] || []).push(b);
   }
   if (st.auto) for (const at of Object.keys(st.combat.attackers)) { const bs = Object.keys(st.combat.blocks).filter(b => st.combat.blocks[b] === at && C(st, b)?.ctrl === a.p); if (bs.length === 1 && kwOf(st, C(st, at)).has('menace')) { const b = bs[0]; delete st.combat.blocks[b]; C(st, b).blocking = null; st.combat.blockOrder[at] = (st.combat.blockOrder[at] || []).filter(x => x !== b); if (!Object.values(st.combat.blocks).includes(at)) delete st.combat.blocked[at]; log(st, a.p, `${shortName(cname(st, b))} can't block ${shortName(cname(st, at))} alone (menace)`, { auto: true }); } }
+  if (st.auto) for (const at of Object.keys(st.combat.attackers)) { const ac = C(st, at); if (!ac || !/can't be blocked except by six or more creatures/.test(def(ac).text || '')) continue; const bs = Object.keys(st.combat.blocks).filter(b => st.combat.blocks[b] === at); if (bs.length && bs.length < 6) { for (const b of bs) { delete st.combat.blocks[b]; C(st, b).blocking = null; } st.combat.blockOrder[at] = []; delete st.combat.blocked[at]; log(st, a.p, `${shortName(cname(st, at))} can't be blocked except by six or more creatures — blocks removed`, { auto: true }); } }
   st.combat.blocksDone[a.p] = true;
   if (st.auto) { const unbl = Object.keys(st.combat.attackers).filter(at => st.combat.attackers[at] === a.p && !st.combat.blocked[at]); if (unbl.length) fireAll(st, 'unblockedVsYou', e => e.ctrl === a.p, 'unblocked attackers', { attacker: st.turn.active }); }
   const mine = Object.entries(a.blocks || {});
@@ -514,6 +534,7 @@ export function gainLife(st, p, n) { if (n <= 0) return; st.players[p].life += n
 
 function combatDamage(st) {
   const cb = st.combat; if (!cb) return;
+  if (st.auto && st.preventCombat === st.turn.n) { if (!cb.prevented) log(st, st.turn.active, 'All combat damage this turn is prevented', { auto: true }); cb.prevented = true; cb.fsDone = true; cb.needsRegular = false; cb.regDone = true; return; }
   const atkIds = Object.keys(cb.attackers).filter(i => C(st, i)?.zone === 'battlefield');
   const anyFS = [...atkIds, ...Object.keys(cb.blocks)].some(i => { const c = C(st, i); if (!c) return false; const k = kwOf(st, c); return k.has('first strike') || k.has('double strike'); });
   let pass;
@@ -659,6 +680,7 @@ export function spellAway(st, it) {
   const c = C(st, it.iid); if (!c) return;
   c.zone = 'stack';
   if (c.exileOnResolve) { c.exileOnResolve = false; move(st, c.iid, 'exile', { noCmdRedirect: true }); return; }
+  if (c.shuffleOnResolve) { c.shuffleOnResolve = false; move(st, c.iid, 'library'); shuffleArr(st.z[c.owner].library, ((st.actSeed >>> 0) ^ Math.imul(st.seq + 7, 2654435761)) >>> 0); log(st, c.owner, `${shortName(def(c).name)} is shuffled into ${pname(st, c.owner)}'s library`, { auto: true }); return; }
   if (it.adventure) { move(st, c.iid, 'exile'); c.onAdventure = true; }
   else if (it.flashback || it.rebound === false) move(st, c.iid, 'exile', { noCmdRedirect: true });
   else if (it.rebound) { move(st, c.iid, 'exile'); c.rebound = true; }
@@ -686,6 +708,7 @@ export function noteTargeted(st, p, iids) {
   if (cs.some(x => x.ctrl === p) && st.turn.active === p) { st.firstTgtAct = st.firstTgtAct || {}; st.firstTgtAct[p] = st.turn.n; }
   for (const a of st.bf) { const e = C(st, a); if (!e) continue; for (const tr of triggers(def(e))) if (tr.ev === 'targetedByActivated' && cs.some(x => x.ctrl === e.ctrl)) pushTrigger(st, e, tr, 'your creature became the target of an activated ability', { oncePerTurn: true }); }
 }
+export function payManaPublic(st, p, pay) { payMana(st, p, pay); }
 function payMana(st, p, pay) {
   if (!pay) return;
   for (const s of pay.sources || []) {
@@ -758,6 +781,7 @@ export function castSpell(st, a) {
     if (from === 'exile') fireAll(st, 'fromExile', e => e.ctrl === a.p, why);
     if (!creature && sp.noncreature === 1) fireAll(st, 'oppFirstNoncreature', e => e.ctrl !== a.p, why, { player: a.p });
     if (creature && (d.cmc || 0) >= 5) fireAll(st, 'castBigCreature', e => e.ctrl === a.p, why, { spell: spItem.id });
+    if (isArtifactNow(st, c) || (creature && st.bf.some(b => { const e = C(st, b); return e && e.ctrl === a.p && def(e).name === 'Biotransference'; }))) fireAll(st, 'castArtifact', e => e.ctrl === a.p, why, { spell: spItem.id });
     if (creature && st.genomic?.[a.p]?.turn === st.turn.n && st.genomic[a.p].n > 0) { spItem.extraCounters = { ...(spItem.extraCounters || {}), '+1/+1': ((spItem.extraCounters || {})['+1/+1'] || 0) + st.genomic[a.p].n }; st.genomic[a.p].n = 0; }
   }
   // triggers go above the spell on the stack: move spell to below new triggers
@@ -827,7 +851,7 @@ export function apply(st, a) {
         if (a.tap) c.tapped = true;
         if (a.removeCounter) { c.counters[a.removeCounter] = Math.max(0, (c.counters[a.removeCounter] || 0) - 1); }
         if (a.sacrifice) { move(st, a.iid, 'graveyard'); if (st.auto && d0.name === 'Clue') for (const b of st.bf) { const e = C(st, b); if (e.ctrl === p) for (const tr of triggers(def(e))) if (tr.ev === 'sacClue') pushTrigger(st, e, tr, 'you sacrificed a Clue'); } }
-        if (a.crewWith) { a.crewWith.forEach(i => { const x = C(st, i); if (x) x.tapped = true; }); c.animated = 'eot'; log(st, p, `${pname(st, p)} crews ${shortName(def(c).name)}`); break; }
+        if (a.crewWith) { a.crewWith.forEach(i => { const x = C(st, i); if (x) x.tapped = true; }); c.animated = 'eot'; log(st, p, `${pname(st, p)} crews ${shortName(def(c).name)}`); if (st.auto) fireCard(st, c, 'crewed', 'crewed'); break; }
         const abItem = { id: 'ab' + st.seq, kind: 'ability', iid: a.iid, src: d0.name, img: d0.img, ctrl: p, text: a.text, equip: a.equip, target: a.target, lki };
         if (st.auto && !a.equip) A.prepareActivated(st, abItem, c, a);
         st.stack.push(abItem);
@@ -841,6 +865,7 @@ export function apply(st, a) {
         if (st.auto) artifactAbility(st, p, c);
         if (a.tap !== false) c.tapped = true; if (a.sacrifice) move(st, a.iid, 'graveyard'); if (a.pain) lifeLoss(st, p, 1);
         const pool = st.players[p].pool; pool[a.color] = (pool[a.color] || 0) + (a.amount || 1);
+        if (st.auto && isLand(c)) for (const b of st.bf) { const e = C(st, b); if (e && e.ctrl === p && def(e).name === 'Caged Sun' && e.chosenColor === a.color) { pool[a.color] += 1; log(st, p, `Caged Sun adds an extra {${a.color}}`, { quiet: true }); } }
         if (st.auto && def(c).name === 'Biophagus') { st.genomic = st.genomic || {}; const g0 = st.genomic[p]; st.genomic[p] = { turn: st.turn.n, n: (g0 && g0.turn === st.turn.n ? g0.n : 0) + 1 }; log(st, p, 'Genomic Enhancement: if this mana is spent on a creature spell, it enters with an extra +1/+1 counter', { auto: true }); }
         if (st.auto && def(c).name === 'Yuna, Grand Summoner') { st.nextCreatureBonus = st.nextCreatureBonus || {}; st.nextCreatureBonusN = st.nextCreatureBonusN || {}; st.nextCreatureBonusN[p] = st.nextCreatureBonus[p] === st.turn.n ? (st.nextCreatureBonusN[p] || 1) + 1 : 1; st.nextCreatureBonus[p] = st.turn.n; log(st, p, 'Grand Summon: your next creature spell this turn enters with two additional +1/+1 counters', { auto: true }); }
         log(st, p, `${pname(st, p)} taps ${shortName(cname(st, a.iid))} for ${'{' + a.color + '}'.repeat(1)}${a.amount > 1 ? ' ×' + a.amount : ''}`, { quiet: true });
