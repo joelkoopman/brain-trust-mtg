@@ -132,7 +132,7 @@ function Distribute({ d, st }) {
   const set = (i, k) => { const cur = v[i] || 0; const nk = Math.max(0, Math.min(k, cur + (s.total - used))); setV({ ...v, [i]: nk }); };
   return html`<div class="dp-q">${s.prompt} <small>(${s.total - used} left)</small></div>
     <div class="dp-dist">${s.options.map(i => html`<div class="dp-drow"><${Thumb} st=${st} iid=${i} label=${(st.players[st.cards[i]?.ctrl]?.name || '') + ' · ' + shortName(def(st.cards[i]).name)} /><div class="stepper"><button onClick=${() => set(i, (v[i] || 0) - 1)}>−</button><input type="number" value=${v[i] || 0} onInput=${e => set(i, +e.target.value || 0)} /><button onClick=${() => set(i, (v[i] || 0) + 1)}>+</button></div></div>`)}</div>
-    <div class="dp-btns"><button class="btn ghost" onClick=${() => answer(d, {})}>Keep them</button><button class="btn primary" onClick=${() => answer(d, v)}>Move ${used}</button></div>`;
+    <div class="dp-btns"><button class="btn ghost" onClick=${() => answer(d, {})}>${s.noneLabel || 'Keep them'}</button><button class="btn primary" onClick=${() => answer(d, v)}>${s.okLabel || 'Move'} ${used}</button></div>`;
 }
 
 function Arrange({ d, st }) {
