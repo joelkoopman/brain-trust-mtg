@@ -5,6 +5,7 @@ import htm from 'htm';
 import { ui, useStore } from './store.js';
 import { def, DB, isType, shortName, parseCost, activatedAbilities, manaAbilities, sagaChapters } from './cards.js';
 import * as E from './engine.js';
+import { KwStrip, KwLegend, kwIcons, KW_NAME } from './ui_kw.js';
 export const html = htm.bind(h);
 
 export const SEAT_COLORS = ['#e8b04b', '#5fc4e8', '#d06be0', '#7fd67a'];
@@ -41,9 +42,10 @@ export function Card({ st, c, size = 'm', onClick, onContext, group, extraClass 
   const basePT = creature ? [parseInt(d.power), parseInt(d.toughness)] : null;
   const changed = creature && (p !== basePT[0] || t !== basePT[1]);
   const counters = Object.entries(c.counters || {}).filter(([, v]) => v > 0);
+  const kwi = creature && !c.faceDown ? kwIcons(st, c) : [];
   const pings = useStore(ui).pings;
   const pinged = Object.values(pings || {}).some(x => x.iid === c.iid && Date.now() - x.ts < 6000);
-  const cls = ['card', 'sz-' + size, c.tapped && 'tapped', onBf && c.attacking != null && 'attacking', onBf && c.blocking && 'blocking', creature && c.sick && !E.kwOf(st, c).has('haste') && st.turn.active === c.ctrl && 'sick', pinged && 'pinged', c.token && 'token', extraClass].filter(Boolean).join(' ');
+  const cls = ['card', 'sz-' + size, c.tapped && 'tapped', onBf && c.attacking != null && 'attacking', onBf && c.blocking && 'blocking', creature && c.sick && !E.kwOf(st, c).has('haste') && st.turn.active === c.ctrl && 'sick', pinged && 'pinged', c.token && 'token', kwi.length && 'has-kws', extraClass].filter(Boolean).join(' ');
   const enter = e => hover(e, { iid: c.iid, d, c });
   const leave = () => unhover(c.iid);
   return html`<div class=${cls} data-iid=${c.iid} onClick=${e => { e.stopPropagation(); onClick && onClick(e, c); }} onContextMenu=${e => { e.preventDefault(); (onContext || onClick) && (onContext || onClick)(e, c); }} onMouseEnter=${enter} onMouseLeave=${leave}>
@@ -54,6 +56,7 @@ export function Card({ st, c, size = 'm', onClick, onContext, group, extraClass 
       ${group > 1 ? html`<div class="grp">×${group}</div>` : ''}
       ${c.isCmd ? html`<div class="cmdmark" title="Commander">★</div>` : ''}
     </div>
+    ${kwi.length ? html`<${KwStrip} st=${st} c=${c} size=${size} labelled=${!!label} icons=${kwi} />` : ''}
     ${label ? html`<div class="clabel">${label}</div>` : ''}
   </div>`;
 }
@@ -78,7 +81,7 @@ export function Preview({ st }) {
   const hidden = c?.faceDown || (c && c.zone === 'library' && !preview.peek) || (c && c.zone === 'hand' && preview.hidden);
   const counters = c ? Object.entries(c.counters || {}).filter(([, v]) => v > 0) : [];
   const creature = c && c.zone === 'battlefield' && E.isCreature(st, c);
-  const kws = c && c.zone === 'battlefield' ? [...E.kwOf(st, c)].filter(k => !(d.kw || []).map(x => x.toLowerCase()).includes(k)) : [];
+  const kws = c && c.zone === 'battlefield' ? [...E.kwOf(st, c)].filter(k => !(d.kw || []).map(x => x.toLowerCase()).includes(k) && !(creature && KW_NAME[k])) : [];
   const sg = sagaChapters(d);
   const vw = window.innerWidth, vh = window.innerHeight;
   const W = Math.round(clamp(Math.min(vw * 0.26, (vh - 40) / 1.395), 220, 340)), H = Math.round(W * 1.395);
@@ -88,6 +91,7 @@ export function Preview({ st }) {
   else { left = vw - W - 24; top = clamp(70, 8, vh - H - 8); }
   const info = !hidden && c ? [
     creature ? html`<div><b>${E.pt(st, c).join('/')}</b>${c.damage ? html` · ${c.damage} damage` : ''}</div>` : '',
+    creature && kwIcons(st, c).length ? html`<${KwLegend} st=${st} c=${c} />` : '',
     counters.length ? html`<div>Counters: ${counters.map(([k, v]) => `${v} ${k}`).join(', ')}</div>` : '',
     kws.length ? html`<div>Also has: ${kws.map(k => k === 'unblockable' ? "can't be blocked" : k).join(', ')}</div>` : '',
     c.attachedTo && st.cards[c.attachedTo] ? html`<div>Attached to ${shortName(def(st.cards[c.attachedTo]).name)}</div>` : '',
