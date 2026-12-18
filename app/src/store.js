@@ -45,14 +45,23 @@ export class GameController {
   onActions(list) {
     const keys = list.map(a => a.key);
     const prefixOk = this.keys.length <= keys.length && this.keys.every((k, i) => keys[i] === k);
-    if (prefixOk) { for (let i = this.keys.length; i < list.length; i++) E.apply(this.state, list[i]); }
-    else { this.state = E.replay(list); }
+    this.cps = this.cps || [];
+    if (prefixOk) { for (let i = this.keys.length; i < list.length; i++) { E.apply(this.state, list[i]); this.checkpoint(i + 1); } }
+    else {
+      // an undo or rewind: start from the latest saved state before the change instead of replaying the whole game
+      let m = 0; while (m < keys.length && m < this.keys.length && keys[m] === this.keys[m]) m++;
+      this.cps = this.cps.filter(c => c.n <= m);
+      const cp = this.cps[this.cps.length - 1];
+      this.state = cp ? structuredClone(cp.st) : E.newState();
+      for (let i = cp ? cp.n : 0; i < list.length; i++) { E.apply(this.state, list[i]); this.checkpoint(i + 1); }
+    }
     this.keys = keys; this.actions = list;
     this.store.set({ st: this.state, v: this.store.get().v + 1 });
     this.afterChange();
     this.botCheckProgress();
     this.botTick();
   }
+  checkpoint(n) { if (n % 100 === 0 && !this.cps.some(c => c.n === n)) this.cps.push({ n, st: structuredClone(this.state) }); }
   // ------------------------------------------------ computer seats
   // Exactly one client moves for the computer: the lowest-numbered person who is at the table (the only one when local).
   hasBots() { return this.state.players.some(x => x.bot); }
@@ -70,6 +79,7 @@ export class GameController {
     const L = this.botLast; if (!L) return;
     const last = this.lastAction(); if (!last || last.key !== L.key) return;
     this.botLast = null;
+    if (this.state.droppedSeq === this.actions.length) return; // someone else moved first, so this move was dropped: the next tick tries again
     if (this.botSig() !== L.sig) return;
     const a = L.a;
     if (a.iid && ['cast', 'playLand', 'activate'].includes(a.t)) { (this.botAvoid[L.p] = this.botAvoid[L.p] || new Set()).add(a.iid); return; }

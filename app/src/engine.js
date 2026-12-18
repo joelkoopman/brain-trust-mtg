@@ -58,6 +58,7 @@ export function kwOf(st, c) {
     if (gy.some(i => C(st, i)?.name === 'Anger') && st.bf.some(i => { const e = C(st, i); return e.ctrl === c.ctrl && /Mountain/.test(def(e).type || ''); })) k.add('haste');
   }
   if (d.name === 'Kefka, Dancing Mad' && st.turn.active === c.ctrl) k.add('indestructible');
+  if (st.planes && c.zone === 'battlefield') { const pn = planeName(st); if (pn === 'Gavony') k.add('vigilance'); else if (pn === 'Onakke Catacomb') k.add('deathtouch'); else if (pn === 'Sokenzan') k.add('haste'); } // plane statics apply with or without automation
   if (st.auto && c.zone === 'battlefield') {
     for (const m of c.mods || []) if (m.whileSrc) { const s = C(st, m.whileSrc); if (s && s.zone === 'battlefield' && s.ctrl === c.ctrl) (m.whileKw || []).forEach(x => k.add(x)); }
     for (const a of st.bf) { const e = C(st, a); if (!e) continue; const en = def(e).name;
@@ -85,7 +86,6 @@ export function kwOf(st, c) {
       } }
     if (d.name === 'Deathleaper, Terror Weapon' && c.enteredTurn === st.turn.n) k.add('double strike');
     if (st.auto && c.loseIndEot === st.turn.n) k.delete('indestructible');
-    if (st.planes) { const pn = planeName(st); if (pn === 'Gavony') k.add('vigilance'); else if (pn === 'Onakke Catacomb') k.add('deathtouch'); else if (pn === 'Sokenzan') k.add('haste'); }
     if (lostAbilities(st, c)) return new Set();
   }
   if (d.name === 'Cid, Freeflier Pilot' && st.turn.active === c.ctrl) k.add('flying');
@@ -125,7 +125,7 @@ export function pt(st, c) {
     if (st.auto && n === "Drach'Nyen" && e.attachedTo === c.iid) p += e.drachPower || 0;
     if (st.auto && n === 'Ultramarines Honour Guard' && e.iid !== c.iid) { p += 1; t += 1; }
     if (st.auto && n === 'Inquisitor Greyfax' && e.iid !== c.iid) p += 1;
-    if (st.auto && n === 'Caged Sun' && e.chosenColor && (d.colors || []).includes(e.chosenColor)) { p += 1; t += 1; }
+    if (st.auto && n === 'Caged Sun' && e.chosenColor && colorsOf(st, c).includes(e.chosenColor)) { p += 1; t += 1; }
     if (st.auto && n === 'Cranial Plating' && e.attachedTo === c.iid) p += st.bf.filter(b => { const x = C(st, b); return x && x.ctrl === e.ctrl && isArtifactNow(st, x); }).length;
     if (st.auto && n === 'Icon of Ancestry' && e.chosenType && new RegExp('\\b' + e.chosenType + '\\b').test(d.type || '')) { p += 1; t += 1; }
   }
@@ -228,7 +228,7 @@ function leaveBattlefield(st, c, to) {
   // detach things attached to it
   for (const a of st.bf) { const e = C(st, a); if (e && e.attachedTo === c.iid) e.attachedTo = null; }
   c.attachedTo = null; c.tapped = false; c.counters = {}; c.damage = 0; c.dt = false; c.eot = []; c.mods = []; c.base = null; c.animated = false; c.attacking = null; c.blocking = null; c.eotBase = null; c.preventToCounters = false; c.monstrous = false;
-  if (st.auto) for (const k of ['exileEot', 'unearthed', 'sacEot', 'blitzed', 'exileIfDies', 'necrodermis', 'attackedTurn', 'attackedWho', 'mustAttack']) if (k in c) delete c[k]; // a new object once it leaves
+  if (st.auto) for (const k of ['exileEot', 'unearthed', 'sacEot', 'blitzed', 'exileIfDies', 'necrodermis', 'attackedTurn', 'attackedWho', 'mustAttack', 'goaded']) if (k in c) delete c[k]; // a new object once it leaves
   if (st.combat) { delete st.combat.attackers[c.iid]; delete st.combat.blocks[c.iid]; for (const k in st.combat.blocks) if (st.combat.blocks[k] === c.iid) delete st.combat.blocks[k]; }
   // "until this leaves the battlefield" exiles come back
   const back = Object.values(st.cards).filter(x => x.zone === 'exile' && x.exiledUntil && x.exiledUntil.src === c.iid && x.exiledUntil.zc === c.zc);
@@ -273,6 +273,7 @@ function enterBattlefield(st, c, opts) {
   if (st.auto && isCreature(st, c)) { st.creatureEntered = st.creatureEntered || {}; st.creatureEntered[c.ctrl] = st.turn.n; c.enteredTurn = st.turn.n; }
   // triggers
   fireCard(st, c, 'etb');
+  if (st.auto) fireCard(st, c, 'partnerWith', 'entered');
   if (st.auto && (d.kw || []).includes('Ravenous') && (opts.x || 0) >= 5) pushTrigger(st, c, 'Ravenous — X was 5 or more, so draw a card.', 'entered', { sc: { card: '__generic', key: 'ravenousDraw' } });
   if (st.auto && isLand(c)) for (const gi of st.z[c.ctrl].graveyard.slice()) { const gc = C(st, gi); if (gc && A.hasScript(def(gc).name, 'gyLandfall')) pushTrigger(st, gc, 'Whenever a land you control enters, you may pay to return this card from your graveyard to your hand.', 'a land entered', { sc: { card: def(gc).name, key: 'gyLandfall' } }); }
   if (st.auto) {
@@ -536,13 +537,14 @@ export function planeName(st) { const c = plane(st); return c ? def(c).name : nu
 function planeLine(d, key) {
   const ls = (d.text || '').split('\n');
   if (key === 'chaos') return ls.find(l => /chaos ensues/i.test(l)) || 'Chaos ensues.';
-  const want = { to: /planeswalk (?:here|to)/i, away: /planeswalk away/i, upkeep: /upkeep/i, endStep: /end step/i, main1: /main phase/i, roll: /roll the planar die/i, anyCast: /casts? a spell/i, creatureEnters: /creature enters/i, landEnters: /land enters/i, creatureLeaves: /leaves the battlefield/i, combatHit: /combat damage/i }[key];
+  const want = PLANE_WANT[key];
   return (want && ls.find(l => want.test(l) && !/chaos ensues/i.test(l))) || ls.find(l => !/chaos ensues/i.test(l)) || d.text || '';
 }
+const PLANE_WANT = { to: /planeswalk (?:here|to)/i, away: /planeswalk away/i, upkeep: /upkeep/i, endStep: /end step/i, main1: /main phase/i, roll: /roll the planar die/i, anyCast: /casts? a spell/i, creatureEnters: /creature enters/i, landEnters: /land enters/i, creatureLeaves: /leaves the battlefield/i, combatHit: /combat damage/i };
 export function planeTrig(st, key, why, ctrl, data) {
   const c = plane(st); if (!c) return; const d = def(c);
   const scripted = st.auto && A.hasScript(d.name, key);
-  if (!scripted && key !== 'chaos') return;
+  if (!scripted && key !== 'chaos' && (st.auto || !(PLANE_WANT[key] && (d.text || '').split('\n').some(l => PLANE_WANT[key].test(l) && !/chaos ensues/i.test(l))))) return; // by hand: a reminder when the plane has that ability
   c.ctrl = ctrl;
   pushTrigger(st, c, planeLine(d, key), why, scripted ? { sc: { card: d.name, key }, ctrl, data } : { ctrl, data });
 }
@@ -553,7 +555,7 @@ export function planeswalk(st, why) {
   if (old) { planeTrig(st, 'away', `planeswalking away from ${def(old).name}`, p, { counters: { ...(old.counters || {}) } }); old.zone = 'planar'; old.counters = {}; P.deck.push(old.iid); }
   const next = P.deck.shift(); P.cur = next; const c = C(st, next); c.zone = 'plane'; c.counters = {}; c.ctrl = p;
   log(st, p, `${old ? 'Planeswalk' : 'The first plane'}: ${def(c).name}${why && old ? ` (${why})` : ''}`, { big: true, card: def(c).name });
-  planeTrig(st, 'to', `planeswalked to ${def(c).name}`, p);
+  if (old) planeTrig(st, 'to', `planeswalked to ${def(c).name}`, p); // the starting plane's abilities don't trigger
 }
 // Protection (can't be damaged, enchanted/equipped, blocked or targeted by what it's protected from)
 export function protectionOf(st, c) {
@@ -576,6 +578,16 @@ export function borrowedAbilities(st, c, { mana = false } = {}) {
   }
   return out;
 }
+// A permanent's colors right now (Onakke Catacomb: all creatures are black)
+export function colorsOf(st, c) { if (!c) return []; if (c.zone === 'battlefield' && st.planes && planeName(st) === 'Onakke Catacomb' && isCreature(st, c)) return ['B']; return def(c).colors || []; }
+// Goad: by hand ("Goad" in the menu, remembered with who did it) or while Eye of Nidhogg is attached (its controller goads)
+export function goaders(st, c) {
+  if (!c || c.zone !== 'battlefield') return [];
+  const out = []; if (c.goaded) out.push(typeof c.goaded === 'object' ? c.goaded.by : null);
+  for (const b of st.bf) { const e = C(st, b); if (e && e.attachedTo === c.iid && def(e).name === 'Eye of Nidhogg') out.push(e.ctrl); }
+  return out;
+}
+export function isGoaded(st, c) { return goaders(st, c).length > 0; }
 // Assault Suit: "Equipped creature can't be sacrificed."
 export function canSacrifice(st, c) { if (!st.auto || !c) return true; return !st.bf.some(b => { const e = C(st, b); return e && e.attachedTo === c.iid && def(e).name === 'Assault Suit'; }); }
 export function landLimit(st, p) { return planeName(st) === 'Naya' ? Infinity : 1; }
@@ -733,13 +745,14 @@ function sba(st) {
     for (const a of st.bf.slice()) {
       const c = C(st, a); if (!c) continue;
       if (isCreature(st, c)) {
-        const [, t] = pt(st, c); const ind = kwOf(st, c).has('indestructible');
+        const [, t] = pt(st, c);
         if (t <= 0) { log(st, c.ctrl, `${shortName(cname(st, a))} dies (0 toughness)`); move(st, a, 'graveyard'); changed = true; continue; }
-        if (!ind && ((c.damage >= t) || (c.dt && c.damage > 0))) { log(st, c.ctrl, `${shortName(cname(st, a))} dies`); move(st, a, 'graveyard'); changed = true; continue; }
+        if (c.damage > 0 && ((c.damage >= t) || c.dt) && !kwOf(st, c).has('indestructible')) { log(st, c.ctrl, `${shortName(cname(st, a))} dies`); move(st, a, 'graveyard'); changed = true; continue; }
       }
       const cn = c.counters;
       if (cn['+1/+1'] && cn['-1/-1']) { const m = Math.min(cn['+1/+1'], cn['-1/-1']); cn['+1/+1'] -= m; cn['-1/-1'] -= m; changed = true; }
       const d = def(c);
+      if (st.auto && c.attachedTo && C(st, c.attachedTo) && protectedFrom(st, C(st, c.attachedTo), c)) { const host = c.attachedTo; log(st, c.ctrl, `${shortName(cname(st, a))} falls off ${shortName(cname(st, host))} (protection)`, { auto: true }); if (/Aura/.test(d.type || '')) { move(st, a, 'graveyard'); changed = true; continue; } c.attachedTo = null; changed = true; }
       if (c.attachedTo && !C(st, c.attachedTo)) { c.attachedTo = null; if (/Aura/.test(d.type || '')) { move(st, a, 'graveyard'); changed = true; continue; } }
       if (/Aura/.test(d.type || '') && !c.attachedTo && !c.faceDown && st.phase === 'play' && c.auraChecked) { move(st, a, 'graveyard'); changed = true; continue; }
       const sg = sagaChapters(d);
@@ -780,7 +793,8 @@ export function resolveTop(st, answers) {
   } else {
     log(st, it.ctrl, `${it.src ? shortName(it.src) + ': ' : ''}${it.kind === 'trigger' ? 'trigger' : 'ability'} resolves`);
     if (it.auto?.draw) draw(st, it.auto.who, it.auto.draw);
-    if (it.equip && it.target && C(st, it.iid)?.zone === 'battlefield' && C(st, it.target)?.zone === 'battlefield') { C(st, it.iid).attachedTo = it.target; log(st, it.ctrl, `${shortName(cname(st, it.iid))} attached to ${shortName(cname(st, it.target))}`); }
+    if (it.equip && it.target && st.auto && protectedFrom(st, C(st, it.target), C(st, it.iid))) log(st, it.ctrl, `${shortName(cname(st, it.target))} has protection from ${protectionOf(st, C(st, it.target)).label}, so the equip does nothing`);
+    else if (it.equip && it.target && C(st, it.iid)?.zone === 'battlefield' && C(st, it.target)?.zone === 'battlefield') { C(st, it.iid).attachedTo = it.target; log(st, it.ctrl, `${shortName(cname(st, it.iid))} attached to ${shortName(cname(st, it.target))}`); }
   }
 }
 export function noteResolved(st, it, auto) {
@@ -835,6 +849,11 @@ export function noteTargeted(st, p, iids) {
   for (const a of st.bf) { const e = C(st, a); if (!e) continue; for (const tr of triggers(def(e))) if (tr.ev === 'targetedByActivated' && cs.some(x => x.ctrl === e.ctrl)) pushTrigger(st, e, tr, 'your creature became the target of an activated ability', { oncePerTurn: true }); }
 }
 export function payManaPublic(st, p, pay) { payMana(st, p, pay); }
+// Mana from Biophagus (Genomic Enhancement) and Yuna (Grand Summon) gives the creature it pays for extra counters, whether tapped by hand or by autopay
+function manaCreatureBonus(st, p, c) {
+  if (def(c).name === 'Biophagus') { st.genomic = st.genomic || {}; const g0 = st.genomic[p]; st.genomic[p] = { turn: st.turn.n, n: (g0 && g0.turn === st.turn.n ? g0.n : 0) + 1 }; log(st, p, 'Genomic Enhancement: if this mana is spent on a creature spell, it enters with an extra +1/+1 counter', { auto: true }); }
+  if (def(c).name === 'Yuna, Grand Summoner') { st.nextCreatureBonus = st.nextCreatureBonus || {}; st.nextCreatureBonusN = st.nextCreatureBonusN || {}; st.nextCreatureBonusN[p] = st.nextCreatureBonus[p] === st.turn.n ? (st.nextCreatureBonusN[p] || 1) + 1 : 1; st.nextCreatureBonus[p] = st.turn.n; log(st, p, 'Grand Summon: your next creature spell this turn enters with two additional +1/+1 counters', { auto: true }); }
+}
 // Magus Lucea Kane's Psychic Stimulus: the next X spell this turn gets copied
 function luceaTap(st, p, c) { if (def(c).name !== 'Magus Lucea Kane' || c.tapped) return; st.luceaCopy = { ...(st.luceaCopy || {}), [p]: st.turn.n }; log(st, p, 'Psychic Stimulus: the next spell with {X} you cast this turn gets copied', { auto: true }); }
 function payMana(st, p, pay) {
@@ -843,7 +862,7 @@ function payMana(st, p, pay) {
     const c = C(st, s.iid); if (!c || c.zone !== 'battlefield') continue;
     if (st.auto) artifactAbility(st, p, c);
     if (st.auto) luceaTap(st, p, c);
-    if (st.auto && s.tap !== false && !c.tapped) manaExtras(st, p, c);
+    if (st.auto && s.tap !== false && !c.tapped) manaCreatureBonus(st, p, c); // (autopay already counted Overgrowth's extra {G}{G})
     if (s.tap !== false) c.tapped = true;
     if (s.sacrifice) move(st, s.iid, 'graveyard');
     if (s.pain) lifeLoss(st, p, 1);
@@ -864,13 +883,16 @@ export function castSpell(st, a) {
   const c = C(st, a.iid); if (!c) return;
   const d = def(c); const from = c.zone;
   if (from === 'command') { st.players[a.p].tax[a.iid] = (st.players[a.p].tax[a.iid] || 0) + 1; }
+  const g0 = st.genomic?.[a.p] ? { ...st.genomic[a.p] } : null;
   payMana(st, a.p, a.pay);
+  { const fc = a.face != null && d.faces ? d.faces[a.face] : null; if (st.auto && st.genomic?.[a.p] && !/Creature/.test((fc ? fc.type_line : d.type) || '')) st.genomic[a.p] = g0; } // Biophagus mana spent on a noncreature spell gives nothing
   removeFrom(st, c); c.zone = 'stack'; c.ctrl = a.p; c.revealed = false; c.faceDown = false;
   const face = a.face != null && d.faces ? d.faces[a.face] : null;
   const label = face ? face.name : d.name;
   const spItem = { id: 'sp' + st.seq + (a.sfx || ''), kind: 'spell', iid: a.iid, src: d.name, label, img: d.img, ctrl: a.p, from, x: a.x, face: a.face, adventure: a.face === 1 && d.layout === 'adventure', flashback: a.alt === 'flashback', blitz: a.alt === 'blitz', rebound: /Rebound/.test(d.text || '') && from === 'hand' ? true : undefined, target: a.target, targets: a.targets, extraCounters: a.extraCounters, text: face ? face.oracle_text : d.text, kicked: a.kicked || undefined, free: a.free || undefined, ...(a.squad ? { squad: a.squad } : {}) };
   const how = a.alt ? ` (${a.alt})` : from !== 'hand' ? ` from ${from === 'command' ? 'the command zone' : 'their ' + from}` : '';
   log(st, a.p, `${pname(st, a.p)} casts ${label}${a.x != null ? ` (X=${a.x})` : ''}${how}`, { card: d.name });
+  const stack0 = st.stack.length; // triggers made while the spell was being cast (ward from auto-chosen targets) go above it
   if (st.auto) {
     if (a.alt) spItem.alt = a.alt;
     const tlx = face ? face.type_line : d.type;
@@ -885,7 +907,8 @@ export function castSpell(st, a) {
   const creature = /Creature/.test(tl || ''); const ins = /Instant|Sorcery/.test(tl || '');
   const sp = st.spells[a.p] = st.spells[a.p] || { all: 0, noncreature: 0 };
   sp.all++; if (!creature) sp.noncreature++;
-  const mv = face ? 0 : d.cmc || 0;
+  // mana value on the stack: an adventure has its own, and X counts (CR 202.3e)
+  const pcm = parseCost((face ? face.mana_cost : d.cost) || ''); const mv = (face ? pcm.generic + pcm.W + pcm.U + pcm.B + pcm.R + pcm.G + pcm.C : (d.cmc || 0)) + (a.x ? a.x * pcm.X : 0);
   const colors = d.colors || [];
   const hist = /Artifact|Legendary|Saga/.test(tl || '');
   for (const b of st.bf.slice()) { const e = C(st, b); if (!e) continue; for (const tr of triggers(def(e))) {
@@ -910,7 +933,7 @@ export function castSpell(st, a) {
     if (!creature && st.mogCopy && st.mogCopy[a.p] === st.turn.n) { const mog = { iid: 'mog', ctrl: a.p, owner: a.p, name: 'Summon: Good King Mog XII' }; pushTrigger(st, C(st, st.mogCopySrc?.[a.p]) || mog, 'Create a token that\'s a copy of a non-Saga token you control.', why, { sc: { card: 'Summon: Good King Mog XII', key: 'mogCopy' }, ctrl: a.p }); }
     if (from === 'exile') fireAll(st, 'fromExile', e => e.ctrl === a.p, why);
     if (st.planes) planeTrig(st, 'anyCast', why, a.p, { spell: spItem.id, caster: a.p });
-    const mvx = mv + (a.x && /\{X\}/.test(d.cost || '') ? a.x : 0);
+    const mvx = mv;
     let casc = /^Cascade\b/m.test(d.text || '') || (d.kw || []).includes('Cascade') ? 1 : 0;
     if (from === 'hand' && st.turn.active === a.p && st.bf.some(b => { const e = C(st, b); return e && e.ctrl === a.p && def(e).name === 'Abaddon the Despoiler'; })) { const lost = alive(st).filter(o => o !== a.p).reduce((t, o) => t + (st.lifeLost?.[o] || 0), 0); if (mvx <= lost) { casc++; log(st, a.p, `Mark of Chaos Ascendant: ${shortName(label)} has cascade (opponents lost ${lost} life this turn)`, { auto: true }); } }
     const cn = st.cascadeNext?.[a.p]; if (cn && cn.turn === st.turn.n && (cn.kind === 'creature' ? creature : !creature)) { casc++; delete st.cascadeNext[a.p]; }
@@ -920,20 +943,20 @@ export function castSpell(st, a) {
     if (st.luceaCopy?.[a.p] === st.turn.n && /\{X\}/.test((face ? face.mana_cost : d.cost) || '')) { delete st.luceaCopy[a.p]; pushTrigger(st, c, 'Psychic Stimulus — copy that spell. You may choose new targets for the copy. (A copy of a permanent spell becomes a token.)', why, { sc: { card: 'Magus Lucea Kane', key: 'copy' }, data: { spell: spItem.id }, ctrl: a.p }); }
     if (ins && st.copyNextIS?.[a.p] === st.turn.n) { delete st.copyNextIS[a.p]; pushTrigger(st, c, 'Sorcerous Elixir — copy this spell. You may choose new targets for the copy.', why, { sc: { card: 'Tzaangor Shaman', key: 'copySpell' }, data: { name: d.name, spell: spItem.id }, ctrl: a.p }); }
     if (!creature && sp.noncreature === 1) fireAll(st, 'oppFirstNoncreature', e => e.ctrl !== a.p, why, { player: a.p });
-    if (creature && (d.cmc || 0) >= 5) fireAll(st, 'castBigCreature', e => e.ctrl === a.p, why, { spell: spItem.id });
+    if (creature && mv >= 5) fireAll(st, 'castBigCreature', e => e.ctrl === a.p, why, { spell: spItem.id });
     if (isArtifactNow(st, c) || (creature && st.bf.some(b => { const e = C(st, b); return e && e.ctrl === a.p && def(e).name === 'Biotransference'; }))) fireAll(st, 'castArtifact', e => e.ctrl === a.p, why, { spell: spItem.id });
     if (creature && st.genomic?.[a.p]?.turn === st.turn.n && st.genomic[a.p].n > 0) { spItem.extraCounters = { ...(spItem.extraCounters || {}), '+1/+1': ((spItem.extraCounters || {})['+1/+1'] || 0) + st.genomic[a.p].n }; st.genomic[a.p].n = 0; }
   }
   // triggers go above the spell on the stack: move spell to below new triggers
   const idx = st.stack.findIndex(s => s.id === spItem.id);
-  if (idx >= 0 && idx < st.stack.length - 1) { const [sItem] = st.stack.splice(idx, 1); st.stack.splice(idx, 0, sItem); }
+  if (idx > stack0) { const [sItem] = st.stack.splice(idx, 1); st.stack.splice(stack0, 0, sItem); }
   st.passes = { [a.p]: true };
 }
 
 // ---------------- reducer ----------------
 export function apply(st, a) {
   // a computer move computed against an older state is dropped (another client already moved, or a person acted first)
-  if (a.after != null && a.after !== st.seq) { st.seq++; return; }
+  if (a.after != null && a.after !== st.seq) { st.seq++; st.droppedSeq = st.seq; return; }
   const trig0 = st.trigN || 0;
   if (a._sub) st.actSeed = (a.seed >>> 0); // part of a batch: same action number, ids keep counting
   else { st.seq++; st.actSeed = (a.seed != null ? a.seed : Math.imul(st.seq, 2654435761)) >>> 0; st.randN = 0; }
@@ -1021,8 +1044,7 @@ export function apply(st, a) {
         if (a.tap !== false) c.tapped = true; if (a.sacrifice) move(st, a.iid, 'graveyard'); if (a.pain) lifeLoss(st, p, 1);
         const pool = st.players[p].pool; pool[a.color] = (pool[a.color] || 0) + (a.amount || 1);
         if (st.auto && isLand(c)) for (const b of st.bf) { const e = C(st, b); if (e && e.ctrl === p && def(e).name === 'Caged Sun' && e.chosenColor === a.color) { pool[a.color] += 1; log(st, p, `Caged Sun adds an extra {${a.color}}`, { quiet: true }); } }
-        if (st.auto && def(c).name === 'Biophagus') { st.genomic = st.genomic || {}; const g0 = st.genomic[p]; st.genomic[p] = { turn: st.turn.n, n: (g0 && g0.turn === st.turn.n ? g0.n : 0) + 1 }; log(st, p, 'Genomic Enhancement: if this mana is spent on a creature spell, it enters with an extra +1/+1 counter', { auto: true }); }
-        if (st.auto && def(c).name === 'Yuna, Grand Summoner') { st.nextCreatureBonus = st.nextCreatureBonus || {}; st.nextCreatureBonusN = st.nextCreatureBonusN || {}; st.nextCreatureBonusN[p] = st.nextCreatureBonus[p] === st.turn.n ? (st.nextCreatureBonusN[p] || 1) + 1 : 1; st.nextCreatureBonus[p] = st.turn.n; log(st, p, 'Grand Summon: your next creature spell this turn enters with two additional +1/+1 counters', { auto: true }); }
+        if (st.auto) manaCreatureBonus(st, p, c);
         log(st, p, `${pname(st, p)} taps ${shortName(cname(st, a.iid))} for ${'{' + a.color + '}'.repeat(1)}${a.amount > 1 ? ' ×' + a.amount : ''}`, { quiet: true });
         break;
       }
@@ -1165,7 +1187,7 @@ export function apply(st, a) {
       case 'damageReset': { const c = C(st, a.iid); if (c) { c.damage = 0; c.dt = false; } break; }
       case 'noUntap': { const c = C(st, a.iid); if (c) c.noUntap = a.v; break; }
       case 'sacEot': { const c = C(st, a.iid); if (c) c.sacEot = a.v; break; }
-      case 'goad': { const c = C(st, a.iid); if (c) c.goaded = a.v; log(st, p, `${shortName(cname(st, a.iid))} is ${a.v ? '' : 'no longer '}goaded`); break; }
+      case 'goad': { const c = C(st, a.iid); if (c) c.goaded = a.v ? { by: p } : false; log(st, p, `${shortName(cname(st, a.iid))} is ${a.v ? '' : 'no longer '}goaded`); break; }
       case 'preventToCounters': { const c = C(st, a.iid); if (c) c.preventToCounters = true; break; }
       default: break;
     }
@@ -1212,15 +1234,20 @@ export function replay(actions) { const st = newState(); for (const a of actions
 const ANY = ['W', 'U', 'B', 'R', 'G'];
 export function manaAbilitiesOf(st, c) {
   const d = def(c); let abs = manaAbilities(d, c);
-  if (!st.auto || c.zone !== 'battlefield') return abs;
+  if (c.zone !== 'battlefield') return abs;
+  if (!st.auto) return planeMana(st, c, abs);
   if (d.name === 'Sceptre of Eternal Glory') { const names = {}; for (const b of st.bf) { const e = C(st, b); if (e && e.ctrl === c.ctrl && isLand(e)) names[def(e).name] = (names[def(e).name] || 0) + 1; } if (!Object.values(names).some(n => n >= 3)) abs = abs.filter(a => (a.amount || 1) < 3); }
   if (isLand(c)) {
     const bf = st.bf.map(b => C(st, b)).filter(Boolean);
     if (bf.some(e => def(e).name === 'Toxicrene')) return [{ tap: true, colors: ANY.slice(), amount: 1 }]; // all lands: any color, and nothing else
     if (bf.some(e => e.ctrl === c.ctrl && def(e).name === 'Chromatic Lantern') && !abs.some(a => a.tap && a.colors.length === 5 && (a.amount || 1) === 1)) abs = [...abs, { tap: true, colors: ANY.slice(), amount: 1 }];
     if (bf.some(e => e.attachedTo === c.iid && def(e).name === 'New Horizons')) abs = [...abs, { tap: true, colors: ANY.slice(), amount: 2 }];
-    if (planeName(st) === 'Truga Jungle' && !abs.some(a => a.tap && a.colors.length === 5 && (a.amount || 1) === 1)) abs = [...abs, { tap: true, colors: ANY.slice(), amount: 1 }];
   }
+  return planeMana(st, c, abs);
+}
+function planeMana(st, c, abs) {
+  if (!st.planes) return abs;
+  if (planeName(st) === 'Truga Jungle' && isLand(c) && !abs.some(a => a.tap && a.colors.length === 5 && (a.amount || 1) === 1)) abs = [...abs, { tap: true, colors: ANY.slice(), amount: 1 }]; // all lands: any color
   if (planeName(st) === 'Llanowar' && isCreature(st, c)) abs = [...abs, { tap: true, colors: ['G'], amount: 2 }]; // all creatures: {T}: Add {G}{G}
   return abs;
 }
@@ -1237,7 +1264,9 @@ export function manaSources(st, p) {
       if (!ab.tap) return;
       const colors = ab.identity ? cmdCi.slice() : ab.colors.slice();
       if (!colors.length) colors.push('C');
-      out.push({ iid: a, k, colors, amount: ab.amount || 1, sacrifice: ab.sacrifice, pain: ab.pain && false, painColored: ab.pain, mill: ab.mill, payGeneric: ab.payGeneric, land: isLand(c), name: d.name });
+      let amount = ab.amount || 1;
+      if (st.auto && isLand(c) && colors.includes('G') && st.bf.some(b => { const e = C(st, b); return e && e.attachedTo === c.iid && def(e).name === 'Overgrowth'; })) { colors.splice(0, colors.length, 'G'); amount += 2; } // Overgrowth: tapped for mana, it adds {G}{G} more
+      out.push({ iid: a, k, colors, amount, sacrifice: ab.sacrifice, pain: ab.pain && false, painColored: ab.pain, mill: ab.mill, payGeneric: ab.payGeneric, land: isLand(c), name: d.name });
     });
   }
   return out;

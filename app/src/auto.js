@@ -223,7 +223,8 @@ export function resolveScripted(st, answers) {
     runItem(st, it, s, answers);
   } catch (e) {
     restore(st, snap, keepLog, logLen);
-    if (e instanceof Pause) { st.decision = { id: it.id, who: e.who, spec: e.spec, answers, src: it.src, label: it.label || it.src, iid: it.iid }; return; }
+    // keep the random seed this resolution started with, so anything rolled before the question comes out the same when it's answered
+    if (e instanceof Pause) { st.decision = { id: it.id, who: e.who, spec: e.spec, answers, src: it.src, label: it.label || it.src, iid: it.iid, seed: st.actSeed }; return; }
     // a script bug: fall back to resolving it by hand, as in version 1
     console.error(e);
     const top = st.stack[st.stack.length - 1]; top.sc = null; top.scriptError = String(e.message || e);
@@ -256,6 +257,7 @@ export function choose(st, a) {
   const d = st.decision; if (!d || a.p !== d.who) return;
   const top = st.stack[st.stack.length - 1]; if (!top || top.id !== d.id) { st.decision = null; return; }
   st.decision = null;
+  if (d.seed != null) st.actSeed = d.seed;
   E.resolveTop(st, [...d.answers, a.v]);
 }
 
@@ -294,6 +296,8 @@ const C = (st, iid) => E.getCard(st, iid);
 function baseCtx(st, it) {
   const ctx = {
     st, it, me: it.ctrl, src: it.iid, data: it.data || {}, mode: it.mode || [], lki: it.lki || {},
+    colors: c => E.colorsOf(st, C(st, c?.iid ?? c) || c),
+    landLimit: (p = it.ctrl) => E.landLimit(st, p),
     get card() { return C(st, it.iid); },
     get x() { return it.x ?? C(st, it.iid)?.xPaid ?? 0; },
     get opps() { return E.alive(st).filter(i => i !== it.ctrl); },
@@ -313,6 +317,7 @@ function baseCtx(st, it) {
     hasCounters: c => Object.values((c && c.counters) || {}).some(v => v > 0),
     isModified: c => !!c && E.isModified(st, c),
     isArtifact: c => E.isArtifactNow(st, c),
+    canPayGeneric: n => { if (n <= 0) return true; const pay = E.autoPay(st, it.ctrl, { generic: n, W: 0, U: 0, B: 0, R: 0, G: 0, C: 0, X: 0 }, 0, 0); return !!(pay && !pay.short); },
     payGeneric: n => { if (n <= 0) return true; const pay = E.autoPay(st, it.ctrl, { generic: n, W: 0, U: 0, B: 0, R: 0, G: 0, C: 0, X: 0 }, 0, 0); if (!pay || pay.short) return false; E.payManaPublic(st, it.ctrl, pay); return true; },
     // a spell on the stack: an adventure cast as its adventure has the adventure's type and mana value
     spellType: (s, t) => { const c = C(st, s.iid); const d = c && def(c); if (!d) return false; const tl = s.adventure && d.faces ? d.faces[1].type_line : (s.face != null && d.faces ? d.faces[s.face].type_line : d.type); return new RegExp('\\b' + t + '\\b').test(tl || ''); },
@@ -424,6 +429,13 @@ function runCtx(st, it, answers) {
     toLibrary(c, pos) { const iid = c?.iid ?? c; L(`${shortName(E.cname(st, iid))} goes to the ${pos === 'bottom' ? 'bottom' : 'top'} of its owner's library`); E.move(st, iid, 'library', { pos }); },
     toBattlefield(c, opts = {}) { const iid = c?.iid ?? c; E.move(st, iid, 'battlefield', { ctrl: opts.ctrl ?? me, tapped: opts.tapped, extraCounters: opts.counters }); L(`${shortName(E.cname(st, iid))} enters the battlefield${opts.tapped ? ' tapped' : ''}`); },
     toGraveyard(c) { E.move(st, c?.iid ?? c, 'graveyard'); },
+    // "You may pay {2}…": asked only if the player can pay; the site taps the mana (mana already in the pool is used first)
+    mayPay(prompt, cost, who = me) {
+      const pc = parseCost(cost); const find = () => { const p = E.autoPay(st, who, pc, 0, 0); return p && !p.short ? p : null; };
+      if (!find()) { L(`${E.pname(st, who)} can't pay ${cost}`, who); return false; }
+      if (!ctx.may(`${prompt} (The site taps your mana.)`, who)) return false;
+      const pay = find(); if (!pay) return false; E.payManaPublic(st, who, pay); L(`${E.pname(st, who)} pays ${cost}`, who); return true;
+    },
     canSacrifice(c) { return E.canSacrifice(st, C(st, c?.iid ?? c)); },
     sacrifice(c) { const iid = c?.iid ?? c; if (!E.canSacrifice(st, C(st, iid))) { L(`${shortName(E.cname(st, iid))} can't be sacrificed (Assault Suit)`); return; } L(`${E.pname(st, C(st, iid).ctrl)} sacrifices ${shortName(E.cname(st, iid))}`); E.move(st, iid, 'graveyard'); },
     tap(c) { const x = C(st, c?.iid ?? c); if (x) { x.tapped = true; L(`${shortName(E.cname(st, x.iid))} becomes tapped`); } },
@@ -547,7 +559,8 @@ export function attackReminders(st, p, attacks) {
     if (c.mustAttack && c.mustAttack.turn === st.turn.n && !E.alive(st).includes(c.mustAttack.p)) continue;
     if (c.mustAttack && c.mustAttack.turn === st.turn.n && String(at) !== String(c.mustAttack.p)) out.push(`${nm(c)} must attack ${E.pname(st, c.mustAttack.p)} this combat if able.`);
     else if (def(c).name === 'Khârn the Betrayer' && at == null) out.push(`${nm(c)} attacks each combat if able.`);
-    else if (c.goaded && at == null) out.push(`${nm(c)} is goaded, so it attacks each combat if able.`);
+    else if (E.isGoaded(st, c) && at == null) out.push(`${nm(c)} is goaded, so it attacks each combat if able.`);
+    else if (E.isGoaded(st, c) && E.goaders(st, c).includes(+at) && E.alive(st).some(o => o !== p && !E.goaders(st, c).includes(o))) out.push(`${nm(c)} is goaded, so it attacks a player other than ${E.pname(st, +at)} if able.`);
     if (at != null && def(c).name === 'Bloodthirster' && c.attackedWho?.turn === st.turn.n && c.attackedWho.ps.includes(String(at))) out.push(`${nm(c)} can't attack a player it already attacked this turn.`);
     if (at != null && st.bf.some(x => { const e = E.getCard(st, x); return e && e.attachedTo === c.iid && def(e).name === 'Assault Suit' && e.ctrl === +at; })) out.push(`${nm(c)} can't attack ${E.pname(st, +at)} (Assault Suit).`);
   }
@@ -572,6 +585,6 @@ export function blockProblem(st, blocker, attacker) {
   if (/can't be blocked by creatures with power 2 or less/.test(def(attacker).text || '') && !/^Equipped/m.test(def(attacker).text || '') && E.pt(st, blocker)[0] <= 2) return `${shortName(def(attacker).name)} can't be blocked by creatures with power 2 or less`;
   if (eqA.includes('Wrecking Ball Arm') && E.pt(st, blocker)[0] <= 2) return `${shortName(def(attacker).name)} can't be blocked by creatures with power 2 or less`;
   if (eqA.includes("Trailblazer's Boots") && st.bf.some(x => { const e = E.getCard(st, x); return e.ctrl === blocker.ctrl && E.isLand(e) && !/Basic/.test(def(e).type || ''); })) return `${shortName(def(attacker).name)} has nonbasic landwalk`;
-  if (ka.has('intimidate') && !isType(def(blocker), 'Artifact') && !(def(blocker).colors || []).some(x => (def(attacker).colors || []).includes(x))) return `${shortName(def(attacker).name)} has intimidate`;
+  if (ka.has('intimidate') && !isType(def(blocker), 'Artifact') && !E.colorsOf(st, blocker).some(x => E.colorsOf(st, attacker).includes(x))) return `${shortName(def(attacker).name)} has intimidate`;
   return null;
 }

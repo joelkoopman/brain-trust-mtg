@@ -21,7 +21,7 @@ async function firebaseImpl() {
   const auth = A.getAuth(app);
   const db = D.getDatabase(app);
   const R = p => D.ref(db, p);
-  let user = null;
+  let user = null; let presenceWatch = null;
   return {
     mode: 'firebase', isLocal: () => false,
     onUser(cb) {
@@ -90,7 +90,14 @@ async function firebaseImpl() {
     async allow(email, v) { await D.set(R('allowed/' + emailKey(email)), v ? true : null); },
     async ping(id, data) { await D.set(R(`games/${id}/ping/${user.uid}`), { ...data, ts: Date.now() }); },
     watchPings(id, cb) { return D.onValue(R(`games/${id}/ping`), s => cb(s.val() || {})); },
-    async setPresence(id, seat) { const r = R(`games/${id}/presence/${user.uid}`); await D.set(r, { seat, ts: Date.now() }); D.onDisconnect(r).remove(); },
+    async setPresence(id, seat) {
+      const r = R(`games/${id}/presence/${user.uid}`);
+      const mark = async () => { await D.onDisconnect(r).remove(); await D.set(r, { seat, ts: Date.now() }); };
+      await mark();
+      // after a network blip (laptop sleep, Wi-Fi change) Firebase drops the presence entry: put it back once reconnected
+      if (presenceWatch && presenceWatch.id !== id) { presenceWatch.off(); presenceWatch = null; }
+      if (!presenceWatch) { let first = true; const off = D.onValue(R('.info/connected'), s => { if (first) { first = false; return; } if (s.val() === true) mark().catch(() => { }); }); presenceWatch = { id, off }; }
+    },
     watchPresence(id, cb) { return D.onValue(R(`games/${id}/presence`), s => cb(s.val() || {})); },
   };
 }

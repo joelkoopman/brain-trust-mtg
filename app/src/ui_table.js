@@ -153,9 +153,9 @@ function TopBar({ st, me, meta, onLeave }) {
     <div class="tb-right">
       ${meta?.botsPaused && G.hasBots() && !st.over ? html`<button class="btn bot-resume" title=${meta.botsWhy || 'The computer is paused.'} onClick=${() => G.resumeBots()}>⏸ Computer paused · Continue it</button>` : ''}
       <${MainButton} st=${st} me=${me} />
-      <button class="btn ghost" title="Undo the last action (Ctrl+Z)" onClick=${() => doWalkBack()}>↶ Undo</button>
-      <button class="btn ghost" title="See this turn's actions and rewind to any point" onClick=${openRewind}>⟲ Rewind</button>
-      <button class=${'btn ghost' + (u.judgeOpen ? ' on' : '')} title="Ask Claude a rules question" onClick=${() => ui.set({ judgeOpen: !u.judgeOpen })}>⚖ Judge</button>
+      <button class="btn ghost" title="Undo the last action (Ctrl+Z)" onClick=${() => doWalkBack()}>↶<span class="tbt"> Undo</span></button>
+      <button class="btn ghost" title="See this turn's actions and rewind to any point" onClick=${openRewind}>⟲<span class="tbt"> Rewind</span></button>
+      <button class=${'btn ghost' + (u.judgeOpen ? ' on' : '')} title="Ask Claude a rules question" onClick=${() => ui.set({ judgeOpen: !u.judgeOpen })}>⚖<span class="tbt"> Judge</span></button>
       <button class="btn ghost" title="Something didn't work? Save a report with a screenshot and the game history" onClick=${() => openDialog('report')}>🐞</button>
       <button class="iconbtn" title="Game menu" onClick=${e => openMenu(e, 'Game', menuItems)}>⋯</button>
     </div>
@@ -195,7 +195,7 @@ function MainButton({ st, me }) {
   if (step === 'blockers') { const d = E.defenders(st); const pending = d.filter(x => !st.combat.blocksDone[x]); return html`${holdTag}${pending.length ? html`<div class="waiting">Waiting for blocks: ${pending.map(x => st.players[x].name).join(', ')}</div>` : ''}${btn(pending.length ? 'Damage anyway' : 'Next: Damage ›', { t: 'next' }, pending.length ? '' : 'primary')}`; }
   if (step === 'damage') return html`${holdTag}${btn(st.combat?.needsRegular ? 'Next: Regular damage ›' : 'Next: End combat ›', { t: 'next' })}`;
   if (step === 'cleanup') return html`${holdTag}${discard}${btn('Pass turn to ' + st.players[nextPlayer(st)].name + ' ›', { t: 'next' })}`;
-  return html`${holdTag}${discard}${btn('Next: ' + (NEXT_LABEL[step] || 'next step') + ' ›', { t: 'next' })}${step === 'main1' ? btn('Skip to end step', { t: 'endTurn' }, 'ghost') : ''}`;
+  return html`${holdTag}${discard}${btn('Next: ' + (NEXT_LABEL[step] || 'next step') + ' ›', { t: 'next' })}${step === 'main1' ? btn(html`<span class="skip-l">Skip to end step</span><span class="skip-s" title="Skip to end step">Skip ⏭</span>`, { t: 'endTurn' }, 'ghost') : ''}`;
 }
 
 // ---------------------------------------------------------------- seat (player area)

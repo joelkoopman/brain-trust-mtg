@@ -19,7 +19,7 @@ import { E, A, cards as CARDS, game, put, toHand, toGy, cast, resolveAll, check,
 
 // Horus Heresy: stolen creature returns when the Saga leaves after chapter III.
 { const g = game(['The Ruinous Powers', 'Tyranid Swarm', 'Limit Break']);
-  const b = put(g, BOB, 'Biophagus'); const c = put(g, CAT, 'Bronze Guardian'); const keep = put(g, BOB, 'Lictor');
+  const b = put(g, BOB, 'Biophagus'); const c = put(g, CAT, 'Bronze Guardian'); const keep = put(g, BOB, 'Lictor'); put(g, AN, 'Swamp'); put(g, AN, 'Swamp'); // to pay Bronze Guardian's ward {2}
   const hh = cast(g, AN, 'The Horus Heresy'); resolveAll(g, [{ tg: [[T('card', b)], [T('card', c)]] }]);
   check('horus heresy I: Ann controls Biophagus and Barret', g.st.cards[b].ctrl === AN && g.st.cards[c].ctrl === AN);
   passTurn(g); passTurn(g); passTurn(g); goTo(g, 'main1'); resolveAll(g);
