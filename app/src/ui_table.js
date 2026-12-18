@@ -151,7 +151,7 @@ function TopBar({ st, me, meta, onLeave }) {
     <nav class="phases">${PHASE_GROUPS.map(([lbl, steps]) => html`<div class=${'pg' + (steps.includes(step) ? ' cur' : '')}>
       <span class="pg-l">${lbl}</span><div class="pg-steps">${steps.map(s => html`<button class=${'step' + (s === step ? ' on' : '') + (E.STEPS.indexOf(s) < E.STEPS.indexOf(step) ? ' past' : '')} disabled=${!mine || E.STEPS.indexOf(s) <= E.STEPS.indexOf(step)} onClick=${() => jump(s)} title=${E.STEP_LABEL[s]}><span class="sl">${E.STEP_LABEL[s]}</span><span class="ss">${STEP_SHORT[s] || E.STEP_LABEL[s]}</span></button>`)}</div></div>`)}</nav>
     <div class="tb-right">
-      ${meta?.botsPaused && G.hasBots() && !st.over ? html`<button class="btn bot-resume" title=${meta.botsWhy || 'The computer is paused.'} onClick=${() => G.resumeBots()}>⏸ Computer paused · Continue it</button>` : ''}
+      ${meta?.botsPaused && G.hasBots() && !st.over ? html`<button class="btn bot-resume" title=${meta.botsWhy || 'The computer is paused.'} onClick=${() => G.resumeBots()}>⏸<span class="tbt2"> Computer paused ·</span> Continue it</button>` : ''}
       <${MainButton} st=${st} me=${me} />
       <button class="btn ghost" title="Undo the last action (Ctrl+Z)" onClick=${() => doWalkBack()}>↶<span class="tbt"> Undo</span></button>
       <button class="btn ghost" title="See this turn's actions and rewind to any point" onClick=${openRewind}>⟲<span class="tbt"> Rewind</span></button>
@@ -177,6 +177,7 @@ function MainButton({ st, me }) {
   }
   if (!mine) {
     const holding = holds.includes(me);
+    if (st.players[st.turn.active]?.bot && G.meta?.botsPaused && !holding) return html`<div class="waiting">${st.players[st.turn.active].name} · ${E.STEP_LABEL[step]}</div>`; // a paused computer won't move, so no need to ask it to hold on
     return html`<div class="waiting">${st.players[st.turn.active].name} · ${E.STEP_LABEL[step]}</div>
       <button class=${'btn big ' + (holding ? 'hold-on' : '')} title="Ask the active player to wait before moving to the next step" onClick=${() => send({ t: 'hold', v: !holding })}>${holding ? '✓ I\'m ready' : '✋ Hold on'}</button>`;
   }
@@ -394,7 +395,7 @@ function bfMenu(st, c, me, groupIds) {
     c.damage ? { label: 'Remove damage', onClick: () => send({ t: 'damageReset', iid: c.iid }) } : null,
     { label: c.noUntap ? 'Untaps normally' : "Doesn't untap", onClick: () => send({ t: 'noUntap', iid: c.iid, v: !c.noUntap }) },
     { label: c.sacEot ? 'Cancel end-step sacrifice' : 'Sacrifice at next end step', onClick: () => send({ t: 'sacEot', iid: c.iid, v: !c.sacEot }) },
-    E.isCreature(st, c) ? { label: c.goaded ? 'Remove goad' : 'Goad', onClick: () => send({ t: 'goad', iid: c.iid, v: !c.goaded }) } : null,
+    E.isCreature(st, c) ? (c.goaded ? { label: 'Remove goad', onClick: () => send({ t: 'goad', iid: c.iid, v: false }) } : { label: 'Goad…', sub: E.alive(st).filter(i => i !== c.ctrl).map(i => ({ label: `Goaded by ${st.players[i].name}`, onClick: () => send({ t: 'goad', iid: c.iid, v: true, by: i }) })) }) : null,
     st.combat && E.isCreature(st, c) && c.ctrl === st.turn.active && c.attacking == null ? { label: 'Mark as attacking…', sub: st.players.map((p, i) => i === c.ctrl || p.lost ? null : { label: p.name, onClick: () => send({ t: 'markAttack', iid: c.iid, d: i }) }).filter(Boolean) } : null,
   ].filter(Boolean);
   items.push({ label: 'More', sub: more });

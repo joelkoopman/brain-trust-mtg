@@ -27,14 +27,15 @@ function Glyph({ k, n }) {
   if (k === 'double strike') return html`<svg viewBox="0 0 16 16"><path d=${P.sword} /><path d=${P.sword} transform="matrix(-1 0 0 1 16 0)" /></svg>`;
   if (k === 'first strike') return html`<svg viewBox="0 0 16 16"><path d=${P.sword} /></svg>`;
   if (k === 'hexproof') return html`<svg viewBox="0 0 16 16"><path d=${P.shield} /></svg>`;
+  if (k === 'goaded') return html`<svg viewBox="0 0 16 16"><path d="M8 1a7 7 0 1 1 0 14A7 7 0 0 1 8 1zm0 2a5 5 0 1 0 0 10A5 5 0 0 0 8 3zm0 2.2a2.8 2.8 0 1 1 0 5.6 2.8 2.8 0 0 1 0-5.6z" fill-rule="evenodd" /></svg>`;
   if (k === 'protection') return html`<svg viewBox="0 0 16 16"><path d=${P.shield} /><path d="M7 4.2h2v2.6h2.6v2H9v2.6H7V8.8H4.4v-2H7z" fill="#11151f" /></svg>`;
   if (k === 'ward') return html`<svg viewBox="0 0 16 16"><path d=${P.shield} /><text x="8" y="11.2" text-anchor="middle" font-size="8.5" font-weight="800" fill="#11151f" font-family="system-ui,sans-serif">${n || ''}</text></svg>`;
   return html`<svg viewBox="0 0 16 16"><path d=${P[k]} fill-rule="evenodd" /></svg>`;
 }
 
 // Display order: who can block what, then combat math, then protection.
-const ORDER = ['flying', 'reach', 'menace', 'unblockable', 'deathtouch', 'double strike', 'first strike', 'trample', 'lifelink', 'vigilance', 'shroud', 'hexproof', 'ward', 'protection', 'indestructible'];
-export const KW_NAME = { protection: 'Protection', flying: 'Flying', reach: 'Reach', menace: 'Menace', unblockable: "Can't be blocked", deathtouch: 'Deathtouch', 'double strike': 'Double strike', 'first strike': 'First strike', trample: 'Trample', lifelink: 'Lifelink', vigilance: 'Vigilance', shroud: 'Shroud', hexproof: 'Hexproof', ward: 'Ward', indestructible: 'Indestructible', sick: 'Summoning sick' };
+const ORDER = ['flying', 'reach', 'menace', 'unblockable', 'deathtouch', 'double strike', 'first strike', 'trample', 'lifelink', 'vigilance', 'shroud', 'hexproof', 'ward', 'protection', 'indestructible', 'goaded'];
+export const KW_NAME = { goaded: 'Goaded', protection: 'Protection', flying: 'Flying', reach: 'Reach', menace: 'Menace', unblockable: "Can't be blocked", deathtouch: 'Deathtouch', 'double strike': 'Double strike', 'first strike': 'First strike', trample: 'Trample', lifelink: 'Lifelink', vigilance: 'Vigilance', shroud: 'Shroud', hexproof: 'Hexproof', ward: 'Ward', indestructible: 'Indestructible', sick: 'Summoning sick' };
 const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const WARD_RE = /(?:^|, )[Ww]ard \{(\d+)\}/m;
 
@@ -65,12 +66,14 @@ export function kwIcons(st, c, withSource = false) {
   if (wardN) { now.add('ward'); printed.add('ward'); }
   const out = [];
   if (c.sick && !now.has('haste') && st.turn.active === c.ctrl && st.phase === 'play') out.push({ k: 'sick', label: KW_NAME.sick, granted: false });
+  if (E.isGoaded(st, c)) now.add('goaded');
   for (const k of ORDER) {
     if (!now.has(k)) continue;
     if (k === 'first strike' && now.has('double strike')) continue;
     if (k === 'hexproof' && now.has('shroud')) continue;
     const granted = !printed.has(k) && !selfKw(d, k);
     const prot = k === 'protection' ? E.protectionOf(st, c) : null;
+    if (k === 'goaded') { const by = E.goaders(st, c).filter(x => x != null).map(x => st.players[x]?.name); out.push({ k, label: by.length ? `Goaded by ${by.join(', ')}` : 'Goaded', granted: true }); continue; }
     out.push({ k, label: prot ? `Protection from ${prot.label}` : KW_NAME[k] + (k === 'ward' ? ` {${wardN}}` : ''), granted: prot ? !!prot.all : granted, n: k === 'ward' ? wardN : undefined, src: granted && withSource ? sourceOf(st, c, k) : undefined });
   }
   return out;
@@ -113,6 +116,7 @@ const MEANING = [
   ['ward', 'Ward {N}', "When an opponent targets it, their spell or ability is countered unless they pay {N}."],
   ['protection', 'Protection', "Can't be blocked, targeted, damaged, enchanted or equipped by what it's protected from (hover the card to see what)."],
   ['indestructible', 'Indestructible', "Damage and \"destroy\" effects don't kill it."],
+  ['goaded', 'Goaded', 'Attacks each combat if able, and attacks a player other than the one who goaded it if it can.'],
   ['sick', 'Summoning sick', "Came under your control this turn: can't attack or use {T} abilities yet."],
 ];
 export function KwKeyButton() {

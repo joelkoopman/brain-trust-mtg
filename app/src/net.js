@@ -98,6 +98,8 @@ async function firebaseImpl() {
       if (presenceWatch && presenceWatch.id !== id) { presenceWatch.off(); presenceWatch = null; }
       if (!presenceWatch) { let first = true; const off = D.onValue(R('.info/connected'), s => { if (first) { first = false; return; } if (s.val() === true) mark().catch(() => { }); }); presenceWatch = { id, off }; }
     },
+    // leaving a table: stop re-marking presence there and remove it, so this browser no longer counts as at the table
+    async clearPresence(id) { if (presenceWatch && presenceWatch.id === id) { presenceWatch.off(); presenceWatch = null; } if (!user) return; const r = R(`games/${id}/presence/${user.uid}`); try { await D.onDisconnect(r).cancel(); } catch { } await D.remove(r); },
     watchPresence(id, cb) { return D.onValue(R(`games/${id}/presence`), s => cb(s.val() || {})); },
   };
 }
@@ -146,6 +148,6 @@ function localImpl() {
     async allow(email, v) { if (v) S.allowed[email] = true; else delete S.allowed[email]; save(); },
     async ping(id, data) { S.games[id].ping = { ...(S.games[id].ping || {}), [data.seat]: { ...data, ts: Date.now() } }; save(); },
     watchPings(id, cb) { return watch(() => cb(S.games[id]?.ping || {})); },
-    async setPresence() { }, watchPresence(id, cb) { cb({}); return () => { }; },
+    async setPresence() { }, async clearPresence() { }, watchPresence(id, cb) { cb({}); return () => { }; },
   };
 }

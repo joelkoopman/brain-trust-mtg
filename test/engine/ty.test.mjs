@@ -70,7 +70,7 @@ function attack(g, attacks, answers = [], blocks = {}) { goTo(g, 'attackers', an
   attack(g, { [tp]: BOB, [w]: BOB, [gt]: BOB }, [tgt(w), tgt(w)]); check('trygon + truck: warrior got 3 counters', ctr(g, w) === 3, ctr(g, w)); check('trygon +1 on itself', ctr(g, tp) === 1); }
 // Bio-Titan can't be blocked by small creatures; Biophagus extra counter
 { const g = G(); const bt = put(g, TY, 'Hierophant Bio-Titan'); const gs = put(g, BOB, 'Gyre Sage'); check('bio-titan: power 1 blocker refused', !!A.blockProblem(g.st, g.st.cards[gs], g.st.cards[bt])); }
-{ const g = G(); const bp = put(g, TY, 'Biophagus'); g.act({ t: 'addMana', p: TY, iid: bp, color: 'G' }); const pg = cast(g, TY, 'Purestrain Genestealer'); resolveAll(g); check('biophagus: +1 counter on the creature', ctr(g, pg) === 3, ctr(g, pg)); }
+{ const g = G(); const bp = put(g, TY, 'Biophagus'); g.act({ t: 'addMana', p: TY, iid: bp, color: 'G' }); for (let k = 0; k < 3; k++) put(g, TY, 'Forest'); const pg = toHand(g, TY, 'Purestrain Genestealer'); g.act({ t: 'cast', p: TY, iid: pg, pay: E.autoPay(g.st, TY, E.spellCost(g.st, TY, g.st.cards[pg]), 0) }); resolveAll(g); check('biophagus: +1 counter on the creature', ctr(g, pg) === 3, ctr(g, pg)); }
 // Starstorm, Aetherize, Explore
 { const g = G(); const w = put(g, BOB, 'Wakka, Devoted Guardian'); cast(g, TY, 'Starstorm', { x: 4 }); resolveAll(g); check('starstorm 4 kills Wakka', zone(g, w) === 'graveyard');
   const g2 = G(); passTurn(g2); const z = put(g2, BOB, 'Gyre Sage'); goTo(g2, 'attackers'); g2.act({ t: 'declareAttackers', p: BOB, attacks: { [z]: TY } }); resolveAll(g2); toHand(g2, TY, 'Aetherize'); g2.act({ t: 'cast', p: TY, iid: find(g2, TY, 'Aetherize') }); resolveAll(g2); check('aetherize bounces attackers', zone(g2, z) === 'hand');
