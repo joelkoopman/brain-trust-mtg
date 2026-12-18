@@ -506,4 +506,5 @@ input.short { width: 62px; }
 .skip-s { display: none; }
 @media (max-width: 1700px) { .step .sl { display: none; } .step .ss { display: inline; } .pg-steps .step { padding: 2px 4px; font-size: 11px; } .pg { padding: 2px 2px; } .skip-l { display: none; } .skip-s { display: inline; } }
 @media (max-width: 1300px) { .pg-steps .step { padding: 2px 3px; font-size: 10.5px; } .pg-steps { gap: 0; } }
-@media (max-width: 1400px) { .tbt { display: none; } }
+@media (max-width: 1500px) { .tbt { display: none; } }
+@media (max-width: 1700px) { .tbt2 { display: none; } }

@@ -485,9 +485,9 @@ function runCtx(st, it, answers) {
       if (ctx.may(`${shortName(def(x || {}).name || 'It')} explores: put ${shortName(def(top).name)} into your graveyard? (No keeps it on top)`, p)) { E.move(st, topId, 'graveyard'); L(`${E.pname(st, p)} puts ${shortName(def(top).name)} into their graveyard`, p); }
     },
     counterSpell(sp) { const idx = st.stack.findIndex(s => s.id === sp.id); if (idx < 0) return false; const [item] = st.stack.splice(idx, 1); if (item.kind === 'spell') { const c = C(st, item.iid); if (c) { c.zone = 'stack'; E.move(st, item.iid, item.flashback ? 'exile' : 'graveyard'); } } L(`${shortName(item.label || item.src)} is countered`); return true; },
-    castFree(iid) { E.castSpell(st, { p: me, iid, free: true, sfx: 'f' + it.id }); },
+    castFree(iid) { ctx._castN = (ctx._castN || 0) + 1; E.castSpell(st, { p: me, iid, free: true, sfx: 'f' + it.id + '.' + ctx._castN }); }, // each spell cast by one effect gets its own stack id
     // a copy of a card, cast as a spell (it stops existing when it leaves the stack)
-    castCopy(name) { const iid = E.newCardPublic(st, { name, owner: me, ctrl: me, zone: 'exile', token: 'copy', copyOf: name }); st.z[me].exile.push(iid); E.castSpell(st, { p: me, iid, free: true, sfx: 'c' + it.id }); },
+    castCopy(name) { const iid = E.newCardPublic(st, { name, owner: me, ctrl: me, zone: 'exile', token: 'copy', copyOf: name }); st.z[me].exile.push(iid); ctx._castN = (ctx._castN || 0) + 1; E.castSpell(st, { p: me, iid, free: true, sfx: 'c' + it.id + '.' + ctx._castN }); },
     // Copy a spell on the stack (Reverberate, Tzaangor Shaman). A copy isn't cast: no cast triggers, no cascade, no spell count.
     // It keeps X, modes and kicker; its controller picks targets again (the same ones are fine).
     copySpell(spellId) {

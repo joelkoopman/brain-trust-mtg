@@ -201,7 +201,7 @@ function leaveBattlefield(st, c, to) {
   const hadAny = Object.keys(had).length > 0;
   const subj = { subject: c.iid, counters: had, zc: (c.zc || 0) + 1, wasCreature: isCreature(st, c), token: !!c.token, name: d.name, ...(st.auto && isCreature(st, c) ? { power: pt(st, c)[0], type: d.type } : {}) };
   if (st.auto && c.luciusReturn) { const lu = C(st, c.luciusReturn); if (lu && lu.zone === 'exile') pushTrigger(st, lu, 'Return Lucius the Eternal from exile to the battlefield under its owner\'s control.', `${shortName(cname(st, c.iid))} left the battlefield`, { sc: { card: 'Lucius the Eternal', key: 'return' }, data: { lucius: lu.iid }, ctrl: lu.owner }); c.luciusReturn = null; }
-  if (st.auto && st.planes && isCreature(st, c)) planeTrig(st, 'creatureLeaves', `${shortName(cname(st, c.iid))} left the battlefield`, c.ctrl, { ...subj, ctrl: c.ctrl });
+  if (st.planes && isCreature(st, c)) planeTrig(st, 'creatureLeaves', `${shortName(cname(st, c.iid))} left the battlefield`, c.ctrl, { ...subj, ctrl: c.ctrl });
   if (st.auto && (to === 'graveyard' || to === 'exile') && isArtifactNow(st, c)) fireAll(st, 'artifactLeaves', () => true, `${shortName(cname(st, c.iid))} ${to === 'exile' ? 'was exiled' : 'went to a graveyard'}`, { ...subj, ctrl: c.ctrl });
   if (st.auto && to === 'graveyard' && isCreature(st, c)) { const dt = st.deaths && st.deaths.n === st.turn.n ? st.deaths.k : 0; st.deaths = { n: st.turn.n, k: dt + 1 }; }
   if (st.auto && to === 'graveyard' && isCreature(st, c) && c.cryptek && c.cryptek.turn === st.turn.n) pushTrigger(st, c, 'When that creature dies this turn, return it to the battlefield tapped under your control.', 'Cryptek', { sc: { card: 'Cryptek', key: 'delayed' }, data: { ...subj, ctrl: c.cryptek.ctrl }, ctrl: c.cryptek.ctrl });
@@ -228,7 +228,8 @@ function leaveBattlefield(st, c, to) {
   // detach things attached to it
   for (const a of st.bf) { const e = C(st, a); if (e && e.attachedTo === c.iid) e.attachedTo = null; }
   c.attachedTo = null; c.tapped = false; c.counters = {}; c.damage = 0; c.dt = false; c.eot = []; c.mods = []; c.base = null; c.animated = false; c.attacking = null; c.blocking = null; c.eotBase = null; c.preventToCounters = false; c.monstrous = false;
-  if (st.auto) for (const k of ['exileEot', 'unearthed', 'sacEot', 'blitzed', 'exileIfDies', 'necrodermis', 'attackedTurn', 'attackedWho', 'mustAttack', 'goaded']) if (k in c) delete c[k]; // a new object once it leaves
+  if (st.auto) for (const k of ['exileEot', 'unearthed', 'sacEot', 'blitzed', 'exileIfDies', 'necrodermis', 'attackedTurn', 'attackedWho', 'mustAttack']) if (k in c) delete c[k]; // a new object once it leaves
+  if (c.goaded) c.goaded = false; // goad ends when it leaves, with or without automation
   if (st.combat) { delete st.combat.attackers[c.iid]; delete st.combat.blocks[c.iid]; for (const k in st.combat.blocks) if (st.combat.blocks[k] === c.iid) delete st.combat.blocks[k]; }
   // "until this leaves the battlefield" exiles come back
   const back = Object.values(st.cards).filter(x => x.zone === 'exile' && x.exiledUntil && x.exiledUntil.src === c.iid && x.exiledUntil.zc === c.zc);
@@ -276,6 +277,8 @@ function enterBattlefield(st, c, opts) {
   if (st.auto) fireCard(st, c, 'partnerWith', 'entered');
   if (st.auto && (d.kw || []).includes('Ravenous') && (opts.x || 0) >= 5) pushTrigger(st, c, 'Ravenous — X was 5 or more, so draw a card.', 'entered', { sc: { card: '__generic', key: 'ravenousDraw' } });
   if (st.auto && isLand(c)) for (const gi of st.z[c.ctrl].graveyard.slice()) { const gc = C(st, gi); if (gc && A.hasScript(def(gc).name, 'gyLandfall')) pushTrigger(st, gc, 'Whenever a land you control enters, you may pay to return this card from your graveyard to your hand.', 'a land entered', { sc: { card: def(gc).name, key: 'gyLandfall' } }); }
+  if (st.planes && isCreature(st, c)) planeTrig(st, 'creatureEnters', `${shortName(d.name)} entered`, c.ctrl, { subject: c.iid, token: !!c.token });
+  if (st.planes && isLand(c)) planeTrig(st, 'landEnters', `${shortName(d.name)} entered`, c.ctrl, { subject: c.iid });
   if (st.auto) {
     const hm = (d.text || '').match(/Hideaway (\d)/); if (hm) pushTrigger(st, c, `Hideaway ${hm[1]} — look at the top ${hm[1]} cards of your library, exile one face down, then put the rest on the bottom in a random order.`, 'entered', { ev: 'hideaway' });
     if (/^Job select/m.test(d.text || '')) pushTrigger(st, c, 'Job select — create a 1/1 colorless Hero creature token, then attach this Equipment to it.', 'entered', { sc: { card: '__generic', key: 'jobSelect' } });
@@ -283,8 +286,6 @@ function enterBattlefield(st, c, opts) {
     if (c.isCmd && isCreature(st, c)) fireAll(st, 'cmdEntersOrAttacks', e => e.ctrl === c.ctrl, `${shortName(d.name)} entered`, { subject: c.iid });
     if (isCreature(st, c) && /Legendary/.test(d.type || '')) fireAll(st, 'legendaryEnters', e => e.ctrl === c.ctrl, `${shortName(d.name)} entered`, { subject: c.iid });
     if (isLand(c) && c.enteredFrom !== 'hand') fireAll(st, 'landNotFromHand', e => e.ctrl === c.ctrl, `${shortName(d.name)} entered`, { subject: c.iid });
-    if (st.planes && isCreature(st, c)) planeTrig(st, 'creatureEnters', `${shortName(d.name)} entered`, c.ctrl, { subject: c.iid, token: !!c.token });
-    if (st.planes && isLand(c)) planeTrig(st, 'landEnters', `${shortName(d.name)} entered`, c.ctrl, { subject: c.iid });
     if (isArtifactNow(st, c)) fireAll(st, 'artifactEnters', e => e.ctrl === c.ctrl, `${shortName(d.name)} entered`, { subject: c.iid, token: !!c.token, creature: isCreature(st, c), vehicle: /Vehicle/.test(d.type || '') });
     if (c.enteredFrom === 'graveyard' && isCreature(st, c)) fireAll(st, 'fromGyEnters', e => e.ctrl === c.ctrl, `${shortName(d.name)} entered from the graveyard`, { subject: c.iid });
   }
@@ -456,7 +457,7 @@ function beginTurn(st, p) {
 function enterStep(st, step) {
   st.turn.step = step; st.passes = {}; st.holds = {};
   const p = st.turn.active;
-  st.players.forEach(pl => pl.pool = {});
+  st.players.forEach(pl => pl.pool = {}); if (st.genomic) st.genomic = {};
   if (step === 'upkeep') {
     if (st.planes) planeTrig(st, 'upkeep', 'upkeep', p);
     for (const a of st.bf.slice()) { const e = C(st, a); if (!e) continue; for (const tr of triggers(def(e))) if (tr.ev === 'upkeep' && (tr.whose === 'each' || (tr.whose === 'opp' ? e.ctrl !== p : e.ctrl === p))) pushTrigger(st, e, tr, 'upkeep', tr.whose === 'opp' ? { data: { player: p } } : {}); }
@@ -715,7 +716,7 @@ function combatDamage(st) {
   for (const [ctrl, hits] of Object.entries(playerHits)) {
     for (const [S, p, n] of hits) {
       fireCard(st, S, 'combatDamagePlayer', `hit ${pname(st, p)} for ${n}`, { player: p, n });
-      if (st.auto && st.planes) planeTrig(st, 'combatHit', `${shortName(cname(st, S.iid))} hit ${pname(st, p)}`, +ctrl, { subject: S.iid, player: p, n });
+      if (st.planes) planeTrig(st, 'combatHit', `${shortName(cname(st, S.iid))} hit ${pname(st, p)}`, +ctrl, { subject: S.iid, player: p, n });
       for (const b of st.bf) { const e = C(st, b); if (e.attachedTo === S.iid) for (const tr of triggers(def(e))) if (tr.ev === 'equippedCombatDamage') pushTrigger(st, e, tr, `${shortName(cname(st, S.iid))} hit ${pname(st, p)}`, { data: { subject: S.iid, player: p, n } }); }
       if (st.auto) for (const g of S.eot || []) if (g.grant) pushTrigger(st, S, g.text, `${shortName(cname(st, S.iid))} hit ${pname(st, p)}`, { ev: 'granted', sc: g.grant, data: { player: p, n } });
     }
@@ -850,8 +851,8 @@ export function noteTargeted(st, p, iids) {
 }
 export function payManaPublic(st, p, pay) { payMana(st, p, pay); }
 // Mana from Biophagus (Genomic Enhancement) and Yuna (Grand Summon) gives the creature it pays for extra counters, whether tapped by hand or by autopay
-function manaCreatureBonus(st, p, c) {
-  if (def(c).name === 'Biophagus') { st.genomic = st.genomic || {}; const g0 = st.genomic[p]; st.genomic[p] = { turn: st.turn.n, n: (g0 && g0.turn === st.turn.n ? g0.n : 0) + 1 }; log(st, p, 'Genomic Enhancement: if this mana is spent on a creature spell, it enters with an extra +1/+1 counter', { auto: true }); }
+function manaCreatureBonus(st, p, c, viaPay) { // viaPay: tapped by autopay for a specific spell or ability (Biophagus is then settled by castSpell)
+  if (!viaPay && def(c).name === 'Biophagus') { st.genomic = st.genomic || {}; const g0 = st.genomic[p]; st.genomic[p] = { turn: st.turn.n, n: (g0 && g0.turn === st.turn.n ? g0.n : 0) + 1 }; log(st, p, 'Genomic Enhancement: if this mana is spent on a creature spell, it enters with an extra +1/+1 counter', { auto: true }); }
   if (def(c).name === 'Yuna, Grand Summoner') { st.nextCreatureBonus = st.nextCreatureBonus || {}; st.nextCreatureBonusN = st.nextCreatureBonusN || {}; st.nextCreatureBonusN[p] = st.nextCreatureBonus[p] === st.turn.n ? (st.nextCreatureBonusN[p] || 1) + 1 : 1; st.nextCreatureBonus[p] = st.turn.n; log(st, p, 'Grand Summon: your next creature spell this turn enters with two additional +1/+1 counters', { auto: true }); }
 }
 // Magus Lucea Kane's Psychic Stimulus: the next X spell this turn gets copied
@@ -862,7 +863,11 @@ function payMana(st, p, pay) {
     const c = C(st, s.iid); if (!c || c.zone !== 'battlefield') continue;
     if (st.auto) artifactAbility(st, p, c);
     if (st.auto) luceaTap(st, p, c);
-    if (st.auto && s.tap !== false && !c.tapped) manaCreatureBonus(st, p, c); // (autopay already counted Overgrowth's extra {G}{G})
+    if (st.auto && s.tap !== false && !c.tapped) {
+      if (s.ovgUsed) { if (s.ovgLeft) { const pl = st.players[p].pool; pl.G = (pl.G || 0) + s.ovgLeft; } } // autopay already spent the rest of Overgrowth's {G}{G}
+      else manaExtras(st, p, c);
+      manaCreatureBonus(st, p, c, true);
+    }
     if (s.tap !== false) c.tapped = true;
     if (s.sacrifice) move(st, s.iid, 'graveyard');
     if (s.pain) lifeLoss(st, p, 1);
@@ -883,16 +888,17 @@ export function castSpell(st, a) {
   const c = C(st, a.iid); if (!c) return;
   const d = def(c); const from = c.zone;
   if (from === 'command') { st.players[a.p].tax[a.iid] = (st.players[a.p].tax[a.iid] || 0) + 1; }
-  const g0 = st.genomic?.[a.p] ? { ...st.genomic[a.p] } : null;
+  // Biophagus: mana it makes gives an extra +1/+1 counter only if it's spent on a creature spell
+  const bioPaid = st.auto ? (a.pay?.sources || []).filter(x => C(st, x.iid) && def(C(st, x.iid)).name === 'Biophagus' && !C(st, x.iid).tapped).length : 0;
+  const poolUsed = !!(a.pay?.pool && Object.values(a.pay.pool).some(v => v > 0));
+  const stack0 = st.stack.length; // triggers made while the spell was being cast (paying its mana, ward from auto-chosen targets) go above it
   payMana(st, a.p, a.pay);
-  { const fc = a.face != null && d.faces ? d.faces[a.face] : null; if (st.auto && st.genomic?.[a.p] && !/Creature/.test((fc ? fc.type_line : d.type) || '')) st.genomic[a.p] = g0; } // Biophagus mana spent on a noncreature spell gives nothing
   removeFrom(st, c); c.zone = 'stack'; c.ctrl = a.p; c.revealed = false; c.faceDown = false;
   const face = a.face != null && d.faces ? d.faces[a.face] : null;
   const label = face ? face.name : d.name;
   const spItem = { id: 'sp' + st.seq + (a.sfx || ''), kind: 'spell', iid: a.iid, src: d.name, label, img: d.img, ctrl: a.p, from, x: a.x, face: a.face, adventure: a.face === 1 && d.layout === 'adventure', flashback: a.alt === 'flashback', blitz: a.alt === 'blitz', rebound: /Rebound/.test(d.text || '') && from === 'hand' ? true : undefined, target: a.target, targets: a.targets, extraCounters: a.extraCounters, text: face ? face.oracle_text : d.text, kicked: a.kicked || undefined, free: a.free || undefined, ...(a.squad ? { squad: a.squad } : {}) };
   const how = a.alt ? ` (${a.alt})` : from !== 'hand' ? ` from ${from === 'command' ? 'the command zone' : 'their ' + from}` : '';
   log(st, a.p, `${pname(st, a.p)} casts ${label}${a.x != null ? ` (X=${a.x})` : ''}${how}`, { card: d.name });
-  const stack0 = st.stack.length; // triggers made while the spell was being cast (ward from auto-chosen targets) go above it
   if (st.auto) {
     if (a.alt) spItem.alt = a.alt;
     const tlx = face ? face.type_line : d.type;
@@ -900,6 +906,7 @@ export function castSpell(st, a) {
     A.prepareSpell(st, spItem, c);
   }
   st.stack.push(spItem);
+  if (!st.auto && st.planes) planeTrig(st, 'anyCast', `${pname(st, a.p)} cast ${shortName(label)}`, a.p, { spell: spItem.id, caster: a.p }); // a reminder when playing by hand
   st.passes = { [a.p]: true };
   if (from === 'graveyard') { st.leftGy[a.p] = true; }
   // cast triggers
@@ -945,7 +952,7 @@ export function castSpell(st, a) {
     if (!creature && sp.noncreature === 1) fireAll(st, 'oppFirstNoncreature', e => e.ctrl !== a.p, why, { player: a.p });
     if (creature && mv >= 5) fireAll(st, 'castBigCreature', e => e.ctrl === a.p, why, { spell: spItem.id });
     if (isArtifactNow(st, c) || (creature && st.bf.some(b => { const e = C(st, b); return e && e.ctrl === a.p && def(e).name === 'Biotransference'; }))) fireAll(st, 'castArtifact', e => e.ctrl === a.p, why, { spell: spItem.id });
-    if (creature && st.genomic?.[a.p]?.turn === st.turn.n && st.genomic[a.p].n > 0) { spItem.extraCounters = { ...(spItem.extraCounters || {}), '+1/+1': ((spItem.extraCounters || {})['+1/+1'] || 0) + st.genomic[a.p].n }; st.genomic[a.p].n = 0; }
+    { const pending = poolUsed && st.genomic?.[a.p]?.turn === st.turn.n ? st.genomic[a.p].n : 0; const n = creature ? bioPaid + pending : 0; if (poolUsed && st.genomic?.[a.p]) st.genomic[a.p].n = 0; if (n > 0) spItem.extraCounters = { ...(spItem.extraCounters || {}), '+1/+1': ((spItem.extraCounters || {})['+1/+1'] || 0) + n }; }
   }
   // triggers go above the spell on the stack: move spell to below new triggers
   const idx = st.stack.findIndex(s => s.id === spItem.id);
@@ -1021,7 +1028,8 @@ export function apply(st, a) {
         break;
       }
       case 'activate': {
-        const c = C(st, a.iid); if (!c) break; payMana(st, p, a.pay);
+        const c = C(st, a.iid); if (!c) break; const stack0 = st.stack.length; payMana(st, p, a.pay);
+        if (st.auto && a.pay?.pool && Object.values(a.pay.pool).some(v => v > 0) && st.genomic?.[p]) st.genomic[p].n = 0;
         const d0 = def(c); const lki = { counters: { ...(c.counters || {}) }, pt: isCreature(st, c) ? pt(st, c) : null, zc: c.zc };
         if (st.auto) { lki.attached = st.bf.filter(x => C(st, x)?.attachedTo === c.iid); artifactAbility(st, p, c); }
         if (a.tap) c.tapped = true;
@@ -1030,7 +1038,7 @@ export function apply(st, a) {
         if (a.crewWith) { a.crewWith.forEach(i => { const x = C(st, i); if (x) x.tapped = true; }); c.animated = 'eot'; log(st, p, `${pname(st, p)} crews ${shortName(def(c).name)}`); if (st.auto) fireCard(st, c, 'crewed', 'crewed'); break; }
         const abItem = { id: 'ab' + st.seq, kind: 'ability', iid: a.iid, src: d0.name, img: d0.img, ctrl: p, text: a.text, equip: a.equip, target: a.target, lki };
         if (st.auto && !a.equip) A.prepareActivated(st, abItem, c, a);
-        st.stack.push(abItem);
+        st.stack.splice(stack0, 0, abItem); // triggers made while activating (paying its costs, ward on an auto-chosen target) go above it
         if (st.auto && a.target && C(st, a.target)) noteTargeted(st, p, [a.target]);
         st.passes = { [p]: true };
         log(st, p, `${pname(st, p)} activates ${shortName(def(c).name)}${a.via ? ` (${shortName(a.via)}'s ability)` : ''}: ${a.text}`);
@@ -1187,7 +1195,7 @@ export function apply(st, a) {
       case 'damageReset': { const c = C(st, a.iid); if (c) { c.damage = 0; c.dt = false; } break; }
       case 'noUntap': { const c = C(st, a.iid); if (c) c.noUntap = a.v; break; }
       case 'sacEot': { const c = C(st, a.iid); if (c) c.sacEot = a.v; break; }
-      case 'goad': { const c = C(st, a.iid); if (c) c.goaded = a.v ? { by: p } : false; log(st, p, `${shortName(cname(st, a.iid))} is ${a.v ? '' : 'no longer '}goaded`); break; }
+      case 'goad': { const c = C(st, a.iid); const by = a.by ?? p; if (c) c.goaded = a.v ? { by } : false; log(st, p, `${shortName(cname(st, a.iid))} is ${a.v ? `goaded by ${pname(st, by)}` : 'no longer goaded'}`); break; }
       case 'preventToCounters': { const c = C(st, a.iid); if (c) c.preventToCounters = true; break; }
       default: break;
     }
@@ -1264,9 +1272,9 @@ export function manaSources(st, p) {
       if (!ab.tap) return;
       const colors = ab.identity ? cmdCi.slice() : ab.colors.slice();
       if (!colors.length) colors.push('C');
-      let amount = ab.amount || 1;
-      if (st.auto && isLand(c) && colors.includes('G') && st.bf.some(b => { const e = C(st, b); return e && e.attachedTo === c.iid && def(e).name === 'Overgrowth'; })) { colors.splice(0, colors.length, 'G'); amount += 2; } // Overgrowth: tapped for mana, it adds {G}{G} more
-      out.push({ iid: a, k, colors, amount, sacrifice: ab.sacrifice, pain: ab.pain && false, painColored: ab.pain, mill: ab.mill, payGeneric: ab.payGeneric, land: isLand(c), name: d.name });
+      const amount = ab.amount || 1;
+      const ovg = st.auto && isLand(c) && st.bf.some(b => { const e = C(st, b); return e && e.attachedTo === c.iid && def(e).name === 'Overgrowth'; }); // tapping it also adds {G}{G}
+      out.push({ iid: a, k, colors, amount, ovg, sacrifice: ab.sacrifice, pain: ab.pain && false, painColored: ab.pain, mill: ab.mill, payGeneric: ab.payGeneric, land: isLand(c), name: d.name });
     });
   }
   return out;
@@ -1274,11 +1282,26 @@ export function manaSources(st, p) {
 
 // Greedy+backtracking: returns {sources:[{iid,color,sacrifice,pain,mill}], pool:{}} or null.
 export function autoPay(st, p, cost, x = 0, extraGeneric = 0) {
+  const r = autoPayCore(st, p, cost, x, extraGeneric);
+  if (r || !st.auto) return r;
+  // Overgrowth: if the plain sources aren't enough, tap each enchanted land up front and count its extra {G}{G}
+  const ovg = manaSources(st, p).filter(s => s.ovg); if (!ovg.length) return null;
+  const c2 = { W: cost.W, U: cost.U, B: cost.B, R: cost.R, G: cost.G, C: cost.C, X: 0, generic: cost.generic + cost.X * x + extraGeneric }; const forced = [];
+  for (const s of ovg) {
+    if (forced.some(f => f.iid === s.iid)) continue;
+    const col = s.colors.find(k => c2[k] > 0) || s.colors[0]; if (c2[col] > 0) c2[col]--; else if (c2.generic > 0) c2.generic--;
+    let gg = 2; const uG = Math.min(gg, c2.G); c2.G -= uG; gg -= uG; const uGen = Math.min(gg, c2.generic); c2.generic -= uGen; gg -= uGen;
+    forced.push({ iid: s.iid, color: col, amount: s.amount, sacrifice: s.sacrifice, pain: s.painColored && col !== 'C', mill: s.mill, ovgUsed: true, ovgLeft: gg });
+  }
+  const r2 = autoPayCore(st, p, c2, 0, 0, new Set(forced.map(f => f.iid)));
+  return r2 ? { sources: [...forced, ...r2.sources], pool: r2.pool } : null;
+}
+function autoPayCore(st, p, cost, x = 0, extraGeneric = 0, exclude = null) {
   const need = { W: cost.W, U: cost.U, B: cost.B, R: cost.R, G: cost.G, C: cost.C, generic: cost.generic + cost.X * x + extraGeneric };
   const pool = { ...st.players[p].pool }; const usePool = {};
   for (const k of ['W', 'U', 'B', 'R', 'G', 'C']) { const u = Math.min(pool[k] || 0, need[k]); need[k] -= u; pool[k] = (pool[k] || 0) - u; usePool[k] = (usePool[k] || 0) + u; }
   for (const k of ['W', 'U', 'B', 'R', 'G', 'C']) { const u = Math.min(pool[k] || 0, need.generic); need.generic -= u; usePool[k] = (usePool[k] || 0) + u; }
-  let srcs = manaSources(st, p).filter(s => !s.payGeneric);
+  let srcs = manaSources(st, p).filter(s => !s.payGeneric && !(exclude && exclude.has(s.iid)));
   // prefer: lands, fewer colors, non-sacrifice, non-pain
   const score = s => (s.land ? 0 : 10) + (s.sacrifice ? 50 : 0) + (s.mill ? 20 : 0) + s.colors.length + (s.painColored ? 3 : 0);
   srcs.sort((a, b) => score(a) - score(b));
