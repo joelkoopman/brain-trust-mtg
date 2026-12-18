@@ -1,7 +1,7 @@
 // The game table: top bar, seats, battlefield, hand, stack, combat, log, overlays.
 import { useState, useEffect, useRef, useLayoutEffect, useMemo } from 'preact/hooks';
 import { html, Card, CardImg, Preview, Menu, openMenu, PickBanner, pickClick, isPicked, pick, openDialog, closeDialog, SEAT_COLORS, DECK_ACCENT, blip, richText, manaText, hover, unhover } from './ui_parts.js';
-import { ui, useStore } from './store.js';
+import { ui, useStore, useSel } from './store.js';
 import { Dialogs, setG, startCast, playLand, activate, tapForMana, keywordAbility, openSearch, dealDamageFrom } from './ui_dialogs.js';
 import { def, DB, isType, isPermanentCard, shortName, activatedAbilities, manaAbilities, parseCost } from './cards.js';
 import * as E from './engine.js';
@@ -18,7 +18,7 @@ const send = a => G.send(a);
 export function GameView({ g, onLeave }) {
   G = g; setG(g);
   const { st, meta, undo } = useStore(g.store);
-  const u = useStore(ui);
+  const u = useSel(ui, s => { const { preview, menu, toast, ...rest } = s; return rest; }); // hover zooms, menus and toasts don't redraw the table
   const me = g.mySeat();
   useKeys(st, me);
   useTurnCues(st, me);
@@ -32,6 +32,7 @@ export function GameView({ g, onLeave }) {
     <div class="tablewrap">
       <div class="table">
         <div class=${'opps n' + seatOrder.length}>${seatOrder.map(i => html`<${Seat} st=${st} i=${i} me=${me} compact />`)}</div>
+        ${st.planes?.cur ? html`<${PlaneBar} st=${st} me=${me} />` : ''}
         <div class="mine"><${Seat} st=${st} i=${mySeatIdx} me=${me} /></div>
       </div>
       <${StackPanel} st=${st} me=${me} />
@@ -78,11 +79,16 @@ function useTurnCues(st, me) {
   });
 }
 
-async function doWalkBack() {
+async function doWalkBack(confirmedKey) {
   const a = G.lastAction(); if (!a || a.t === 'setup') return toast('Nothing to undo');
-  const d = G.describe(a);
-  await G.walkBack();
-  G.noteUndo(`undid “${d.length > 70 ? d.slice(0, 68) + '…' : d}”`);
+  if (confirmedKey && confirmedKey !== a.key) return toast('Someone did something else just now, so nothing was undone');
+  const d = G.describe(a); const short = d.length > 70 ? d.slice(0, 68) + '…' : d;
+  const st = G.state; const me = G.mySeat(); const by = st.players[a.p];
+  const own = a.p === me || a.bot || by?.bot || (by && st.players[me] && by.uid === st.players[me].uid);
+  if (!own && !confirmedKey) return openDialog('confirm', { title: `Undo ${by?.name || 'someone else'}'s move?`, text: `The last thing done was ${by?.name || 'another player'}'s: “${short}”. Undo it anyway? Everyone sees a notice.`, ok: 'Undo it', onOk: () => doWalkBack(a.key) });
+  const r = await G.walkBack(a.key);
+  if (r && r.ok === false) return toast(r.why || 'Nothing was undone');
+  G.noteUndo(`undid “${short}”${own ? '' : ` (${by?.name}'s move)`}`);
 }
 export function openRewind() { openDialog('rewind'); }
 function restartTable() { openDialog('confirm', { title: 'Restart this table?', text: 'Everyone goes back to seating with the same seats and decks. This game is thrown away and nothing goes in the records.', ok: 'Restart', danger: true, onOk: () => G.restart() }); }
@@ -111,6 +117,7 @@ function dragProps(k, ids, iid, group) {
 }
 
 // ---------------------------------------------------------------- top bar
+const STEP_SHORT = { main1: 'Main 1', combat: 'Begin', endcombat: 'End cbt', end: 'End', cleanup: 'Clean' };
 const PHASE_GROUPS = [['Beginning', ['untap', 'upkeep', 'draw']], ['Main 1', ['main1']], ['Combat', ['combat', 'attackers', 'blockers', 'damage', 'endcombat']], ['Main 2', ['main2']], ['End', ['end', 'cleanup']]];
 function TopBar({ st, me, meta, onLeave }) {
   const active = st.turn.active; const mine = active === me;
@@ -131,7 +138,8 @@ function TopBar({ st, me, meta, onLeave }) {
     { sep: true },
     { label: (u.sound ? 'Turn sound off' : 'Turn sound on'), onClick: () => { localStorage.setItem('bt-sound', u.sound ? '0' : '1'); ui.set({ sound: !u.sound }); } },
     { label: (u.logOpen ? 'Hide' : 'Show') + ' game log', onClick: () => ui.set({ logOpen: !u.logOpen }) },
-    net.isLocal() ? { label: 'Play as…', sub: st.players.map((p, i) => ({ label: p.name, onClick: () => ui.set({ hotseat: i }) })) } : null,
+    G.hasBots() && !st.over ? { label: meta?.botsPaused ? 'Let the computer continue' : 'Pause the computer', onClick: () => meta?.botsPaused ? G.resumeBots() : G.pauseBots('Paused from the menu.') } : null,
+    net.isLocal() ? { label: 'Play as…', sub: st.players.map((p, i) => p.bot ? null : ({ label: p.name, onClick: () => ui.set({ hotseat: i }) })).filter(Boolean) } : null,
     { label: 'Back to lobby', onClick: onLeave },
   ];
   const jump = s => { if (!mine || st.stack.length) return; const order = E.STEPS; if (order.indexOf(s) > order.indexOf(step)) send({ t: 'toStep', step: s }); };
@@ -141,10 +149,11 @@ function TopBar({ st, me, meta, onLeave }) {
       <div class="turninfo"><small>${meta?.name || ''}${st.auto ? html` <span class="tag auto" title="Card automation is on for this table">auto</span>` : ''}</small><b>${st.phase === 'mulligan' ? html`Opening hands · <span style=${{ color: SEAT_COLORS[st.first ?? active] }}>${st.players[st.first ?? active]?.name} goes first</span>` : html`Turn ${st.turn.n || '–'} · <span style=${{ color: SEAT_COLORS[active] }}>${mine ? 'Your turn' : (st.players[active]?.name || '') + "'s turn"}</span>`}</b></div>
     </div>
     <nav class="phases">${PHASE_GROUPS.map(([lbl, steps]) => html`<div class=${'pg' + (steps.includes(step) ? ' cur' : '')}>
-      <span class="pg-l">${lbl}</span><div class="pg-steps">${steps.map(s => html`<button class=${'step' + (s === step ? ' on' : '') + (E.STEPS.indexOf(s) < E.STEPS.indexOf(step) ? ' past' : '')} disabled=${!mine || E.STEPS.indexOf(s) <= E.STEPS.indexOf(step)} onClick=${() => jump(s)} title=${E.STEP_LABEL[s]}>${E.STEP_LABEL[s]}</button>`)}</div></div>`)}</nav>
+      <span class="pg-l">${lbl}</span><div class="pg-steps">${steps.map(s => html`<button class=${'step' + (s === step ? ' on' : '') + (E.STEPS.indexOf(s) < E.STEPS.indexOf(step) ? ' past' : '')} disabled=${!mine || E.STEPS.indexOf(s) <= E.STEPS.indexOf(step)} onClick=${() => jump(s)} title=${E.STEP_LABEL[s]}><span class="sl">${E.STEP_LABEL[s]}</span><span class="ss">${STEP_SHORT[s] || E.STEP_LABEL[s]}</span></button>`)}</div></div>`)}</nav>
     <div class="tb-right">
+      ${meta?.botsPaused && G.hasBots() && !st.over ? html`<button class="btn bot-resume" title=${meta.botsWhy || 'The computer is paused.'} onClick=${() => G.resumeBots()}>⏸ Computer paused · Continue it</button>` : ''}
       <${MainButton} st=${st} me=${me} />
-      <button class="btn ghost" title="Undo the last action (Ctrl+Z)" onClick=${doWalkBack}>↶ Undo</button>
+      <button class="btn ghost" title="Undo the last action (Ctrl+Z)" onClick=${() => doWalkBack()}>↶ Undo</button>
       <button class="btn ghost" title="See this turn's actions and rewind to any point" onClick=${openRewind}>⟲ Rewind</button>
       <button class=${'btn ghost' + (u.judgeOpen ? ' on' : '')} title="Ask Claude a rules question" onClick=${() => ui.set({ judgeOpen: !u.judgeOpen })}>⚖ Judge</button>
       <button class="btn ghost" title="Something didn't work? Save a report with a screenshot and the game history" onClick=${() => openDialog('report')}>🐞</button>
@@ -190,6 +199,29 @@ function MainButton({ st, me }) {
 }
 
 // ---------------------------------------------------------------- seat (player area)
+// ---------- Planechase: the shared plane, its text and the planar die ----------
+function PlaneBar({ st, me }) {
+  const P = st.planes; const c = st.cards[P.cur]; if (!c) return null; const d = def(c);
+  const lines = (d.text || '').split('\n').filter(Boolean);
+  const chaos = lines.filter(l => /^Whenever chaos ensues/i.test(l)); const rest = lines.filter(l => !chaos.includes(l));
+  const counters = Object.entries(c.counters || {}).filter(([, v]) => v > 0);
+  const canRoll = me >= 0 && E.canRollPlanar(st, me); const cost = E.planarRollCost(st);
+  let pay = null; if (canRoll && cost > 0) { try { pay = E.autoPay(st, me, parseCost(`{${cost}}`), 0); } catch { pay = null; } }
+  const afford = cost === 0 || !!pay;
+  const last = P.last && P.last.turn === st.turn.n ? P.last : null;
+  const lastText = last ? `${st.players[last.by]?.name} rolled ${last.res === 'planeswalk' ? 'Planeswalk' : last.res === 'chaos' ? 'Chaos' : 'a blank'}` : '';
+  const zoom = e => hover(e, { iid: c.iid, c, d });
+  return html`<div class="planebar">
+    <div class="pb-art" onMouseEnter=${zoom} onMouseLeave=${() => unhover()}><img src=${d.art || d.img} alt="" /></div>
+    <div class="pb-name"><b>${d.name}</b><i>${(d.type || '').replace(/^Plane — /, '')}</i>${counters.length ? html`<span class="pb-ctr">${counters.map(([k, v]) => `${v} ${k}`).join(' · ')}</span>` : ''}</div>
+    <div class="pb-text">${rest.length ? html`<div class="pb-static">${richText(rest.join('\n'))}</div>` : ''}${chaos.length ? html`<div class="pb-chaos"><span class="pb-sym" title="Chaos: when the planar die shows chaos">✺</span>${richText(chaos.join('\n').replace(/^Whenever chaos ensues, (.)/i, (m, x) => x.toUpperCase()))}</div>` : ''}</div>
+    <div class="pb-roll">
+      ${canRoll ? html`<button class="btn small pb-btn" disabled=${!afford} title=${afford ? 'Roll the planar die: ✺ chaos (1 in 6), planeswalk (1 in 6), otherwise blank' : `Not enough untapped mana to pay {${cost}}`} onClick=${() => afford && send({ t: 'planarRoll', ...(pay ? { pay } : {}) })}>🎲 Roll planar die <span class="pb-cost">${cost ? html`pay ${manaText(`{${cost}}`)}` : 'free'}</span></button>` : html`<span class="pb-hint">${st.players[st.turn.active]?.name} can roll the planar die in a main phase</span>`}
+      ${lastText ? html`<span class=${'pb-last ' + last.res} key=${last.seq}>${lastText}</span>` : ''}
+    </div>
+  </div>`;
+}
+
 function Seat({ st, i, me, compact }) {
   const p = st.players[i]; const z = st.z[i];
   const accent = DECK_ACCENT[p.deck] || '#888';
@@ -297,7 +329,7 @@ function onCardClick(e, c, st, me, groupIds) {
     }
     if (st.combat.attackers[c.iid] === me && u.pendingBlocker) {
       const b = st.cards[u.pendingBlocker]; const k = E.kwOf(st, c);
-      if (st.auto) { const prob = A.blockProblem(st, b, c); if (prob) return toast(prob + ` — ${shortName(def(b).name)} can't block it.`); }
+      if (st.auto) { const prob = A.blockProblem(st, b, c); if (prob) return toast(new RegExp("can't block|can't be blocked|has ").test(prob) ? prob : `${prob}: ${shortName(def(b).name)} can't block it`); }
       if (k.has('flying') && !E.kwOf(st, b).has('flying') && !E.kwOf(st, b).has('reach')) toast(`${shortName(def(c).name)} has flying — ${shortName(def(b).name)} needs flying or reach to block it.`);
       blk[u.pendingBlocker] = c.iid; ui.set({ block: blk, pendingBlocker: null }); return;
     }
@@ -313,7 +345,7 @@ function handMenu(st, c, me) {
   if (land) items.push({ label: 'Play land', primary: true, onClick: () => playLand(c) });
   else items.push({ label: 'Cast…', primary: true, onClick: () => startCast(c) });
   if (d.layout === 'adventure') items.push({ label: `Cast ${d.faces[1].name} (adventure)…`, onClick: () => startCast(c, 'adventure') });
-  for (const ab of activatedAbilities(d)) if (['Ninjutsu', 'Foretell'].includes(ab.keyword) || /cycling$/i.test(ab.keyword || '')) items.push({ label: `${ab.keyword} ${ab.cost}`, onClick: () => keywordAbility(c, ab.keyword, ab.cost) });
+  for (const ab of activatedAbilities(d)) if (['Ninjutsu', 'Foretell'].includes(ab.keyword) || /cycling$/i.test(ab.keyword || '')) items.push(ab.keyword === 'Foretell' ? { label: 'Foretell ({2}, exile face down)', onClick: () => keywordAbility(c, 'Foretell', '{2}') } : { label: `${ab.keyword} ${ab.cost}`, onClick: () => keywordAbility(c, ab.keyword, ab.cost) });
   if (/Foretell/.test(d.text || '') && !items.some(i => /Foretell/.test(i.label))) items.push({ label: 'Foretell ({2}, exile face down)', onClick: () => keywordAbility(c, 'Foretell', '{2}') });
   items.push({ sep: true },
     { label: 'Discard', onClick: () => send({ t: 'move', iids: [c.iid], to: 'graveyard', verb: 'discards' }) },
@@ -333,12 +365,14 @@ function bfMenu(st, c, me, groupIds) {
   const d = def(c); const mine = c.ctrl === me;
   const items = [];
   const abil = activatedAbilities(d);
-  const manaAbs = manaAbilities(d, c).filter(a => a.tap);
+  const manaAbs = E.manaAbilitiesOf(st, c).filter(a => a.tap);
   if (manaAbs.length && !c.tapped) items.push({ label: 'Tap for mana', primary: true, onClick: () => tapForMana(c) });
   items.push({ label: c.tapped ? 'Untap' : 'Tap', primary: !manaAbs.length, onClick: () => send({ t: 'tap', iids: [c.iid], v: !c.tapped }) });
   if (groupIds && groupIds.length > 1) items.push({ label: `${c.tapped ? 'Untap' : 'Tap'} all ${groupIds.length}`, onClick: () => send({ t: 'tap', iids: groupIds, v: !c.tapped }) });
-  const acts = abil.filter(a => !a.mana && !['Ninjutsu', 'Mountaincycling', 'Plainscycling', 'Basic landcycling', 'Foretell', 'Flashback', 'Unearth'].includes(a.keyword));
-  if (acts.length) items.push({ label: 'Activate', sub: acts.map(ab => ({ label: ab.text.length > 70 ? ab.text.slice(0, 68) + '…' : ab.text, hint: ab.text, onClick: () => activate(c, ab) })) });
+  const acts = abil.filter(a => !a.mana && !['Ninjutsu', 'Mountaincycling', 'Plainscycling', 'Basic landcycling', 'Foretell', 'Flashback', 'Unearth'].includes(a.keyword)).concat(E.borrowedAbilities(st, c));
+  if (acts.length) items.push({ label: 'Activate', sub: acts.map(ab => { const t = (ab.via ? shortName(ab.via) + ': ' : '') + ab.text; return { label: t.length > 70 ? t.slice(0, 68) + '…' : t, hint: t, onClick: () => activate(c, ab) }; }) });
+  const borrowedMana = c.tapped ? [] : E.borrowedAbilities(st, c, { mana: true }).filter(ab => ab.tap);
+  for (const ab of borrowedMana) for (const col of (ab.colors.length ? ab.colors : ['C'])) items.push({ label: `Tap for ${'{' + col + '}'}${ab.amount > 1 ? ' ×' + ab.amount : ''} (${shortName(ab.via)})`, onClick: () => send({ t: 'addMana', iid: c.iid, color: col, amount: ab.amount || 1 }) });
   items.push({ label: 'Counters…', onClick: () => openDialog('counters', { iid: c.iid }) });
   if (E.isCreature(st, c)) items.push({ label: '+1/+1 counter', onClick: () => send({ t: 'counter', iid: c.iid, kind: '+1/+1', delta: 1 }) });
   items.push({ label: 'Modify P/T or abilities…', onClick: () => openDialog('mod', { iid: c.iid }) });
@@ -425,15 +459,16 @@ function libraryMenu(st, i, me) {
 }
 
 window.__zoneMenu = (e, c) => openMenu(e, def(c).name, zoneCardMenu(G.state, c, G.mySeat()));
-function openZone(st, i, zone, me) { openDialog('zone', { owner: i, zone, cardMenu: (e, c) => openMenu(e, def(c).name, zoneCardMenu(G.state, c, me)) }); }
+const hiddenFrom = (c, me) => (c.exiledFaceDown || c.faceDown) && c.zone === 'exile' && c.owner !== me;
+function openZone(st, i, zone, me) { openDialog('zone', { owner: i, zone, cardMenu: (e, c) => openMenu(e, hiddenFrom(c, me) ? 'Face-down card' : def(c).name, hiddenFrom(c, me) ? [{ label: "Only its owner can see or use a face-down card", disabled: true }] : zoneCardMenu(G.state, c, me)) }); }
 
 // ---------------------------------------------------------------- hand
 function Hand({ st, me }) {
-  useStore(ui);
+  useSel(ui, s => { const { preview, menu, toast, ...rest } = s; return rest; });
   const ids = applyOrder(st.z[me].hand, 'hand');
   const n = ids.length;
   return html`<div class="hand"><div class="hand-cards" style=${{ '--n': n }}>
-    ${ids.map((iid, k) => html`<div class=${'hslot' + (ui.get().dropOver === iid ? ' drop-over' : '')} style=${{ '--k': k }} key=${iid} ...${dragProps('hand', ids, iid)}><${Card} st=${st} c=${st.cards[iid]} size="l" onClick=${(e, c) => onCardClick(e, c, st, me)} extraClass=${[isPicked('card', iid) && 'picked', canPlayNow(st, me, st.cards[iid]) && 'playable'].filter(Boolean).join(' ')} /></div>`)}
+    ${ids.map((iid, k) => html`<div class=${'hslot' + (ui.get().dropOver === iid ? ' drop-over' : '')} style=${{ '--k': k }} key=${iid} ...${dragProps('hand', ids, iid)}><${Card} st=${st} c=${st.cards[iid]} size="l" onClick=${(e, c) => onCardClick(e, c, st, me)} extraClass=${[isPicked('card', iid) && 'picked', canPlayNow(st, me, st.cards[iid]) && 'playable'].filter(Boolean).join(' ')} />${st.cards[iid].miracleDraw === st.turn.n ? html`<span class="miracle-badge" title="You drew this first this turn: Cast → Miracle casts it for its miracle cost">Miracle!</span>` : ''}</div>`)}
     ${!n ? html`<div class="hand-empty">No cards in hand</div>` : ''}
   </div><div class="hand-count"><${KwKeyButton} />${n} in hand · ${st.z[me].library.length} in library<small>Drag cards to rearrange</small></div></div>`;
 }
@@ -448,7 +483,11 @@ function StackPanel({ st, me }) {
   const items = st.stack.slice().reverse();
   const al = E.alive(st);
   const setMode = v => { try { localStorage.setItem('bt-stack-center', v ? '1' : '0'); } catch (e) { } ui.set({ stackCenter: v }); };
+  const sIdx = it => st.stack.findIndex(s => s.id === it.id);
+  const canMove = (it, dir) => { const j = sIdx(it) + (dir === 'up' ? 1 : -1); const y = st.stack[j]; return it.kind === 'trigger' && it.ctrl === me && y && y.kind === 'trigger' && y.ctrl === me && !(dec && [it.id, y.id].includes(dec.itemId)); };
   const itemMenu = (e, it) => openMenu(e, it.label || it.src, [
+    canMove(it, 'up') ? { label: 'Move up (resolves sooner)', hint: 'Your triggers that went on the stack together can go in any order', onClick: () => send({ t: 'moveStack', id: it.id, dir: 'up' }) } : null,
+    canMove(it, 'down') ? { label: 'Move down (resolves later)', onClick: () => send({ t: 'moveStack', id: it.id, dir: 'down' }) } : null,
     { label: it.kind === 'spell' ? 'Counter it (to graveyard)' : 'Remove from stack', danger: true, onClick: () => send({ t: 'removeStack', id: it.id, to: 'graveyard' }) },
     it.kind === 'spell' ? { label: "Return it to owner's hand", onClick: () => send({ t: 'removeStack', id: it.id, to: 'hand' }) } : null,
     it.kind === 'spell' ? { label: 'Exile it', onClick: () => send({ t: 'removeStack', id: it.id, to: 'exile' }) } : null,
@@ -472,11 +511,12 @@ function StackPanel({ st, me }) {
       <button class="iconbtn st-more" title="Counter, remove or resolve" onClick=${e => itemMenu(e, it)}>⋯</button>
     </div>`;
   };
-  return html`<aside class=${'stack ' + (centered ? 'centered' : 'docked') + (collapsed ? ' collapsed' : '')}>
+  const picking = !!(dec && dec.who === me && dec.kind === 'announce' && dec.step === 'targets'); // keep the board clear while you click targets
+  return html`<aside class=${'stack ' + (centered ? 'centered' : 'docked') + (collapsed || picking ? ' collapsed' : '')}>
     <div class="stack-h"><b>On the stack</b><span>${st.stack.length}</span>${st.stack.length > 1 ? html`<small>top resolves first</small>` : ''}
       <button class="btn small ghost" title=${centered ? 'Move the stack to the side' : 'Bring the stack to the center'} onClick=${() => setMode(!centered)}>${centered ? 'Move to side ⇥' : '⤢ Center'}</button>
       <button class="iconbtn" title=${collapsed ? 'Show' : 'Shrink'} onClick=${() => setCollapsed(!collapsed)}>${collapsed ? '▴' : '▾'}</button></div>
-    ${!collapsed ? html`<div class="stack-list">${items.map(Item)}</div>` : ''}
+    ${!collapsed && !picking ? html`<div class="stack-list">${items.map(Item)}</div>` : ''}
     <div class="stack-foot">
       <div class="passes">${al.map(i => html`<span class=${'pass' + (st.passes[i] ? ' ok' : '')} style=${{ '--seat': SEAT_COLORS[i] }}>${st.passes[i] ? '✓ ' : '… '}${st.players[i].name}</span>`)}</div>
       ${dec ? html`<span class="hint">Waiting for ${st.players[dec.who]?.name} to choose…</span>` : !st.passes[me] && me >= 0 ? html`<button class="btn primary pulse" onClick=${() => send({ t: 'pass' })}>Continue</button>` : html`<span class="hint">Waiting on the others</span>`}
@@ -494,24 +534,27 @@ function CombatBar({ st, me }) {
     const opps = E.alive(st).filter(i => i !== me);
     const tgt = u.attackTarget ?? opps[0];
     const n = Object.keys(u.attack).length;
+    const declare = attacks => { const go = () => { send({ t: 'declareAttackers', attacks }); ui.set({ attack: {} }); }; const warn = A.attackReminders(st, me, attacks); if (!warn.length) return go(); openDialog('confirm', { title: 'Attack anyway?', text: warn.join(' '), ok: 'Attack anyway', onOk: go }); };
     const allIn = () => { const atk = {}; st.bf.forEach(a => { const c = st.cards[a]; if (c.ctrl === me && E.isCreature(st, c) && !c.tapped && (!c.sick || E.kwOf(st, c).has('haste')) && !/Defender/.test(def(c).text || '')) atk[a] = tgt; }); ui.set({ attack: atk }); };
     return html`<div class="combatbar">
       <b>Declare attackers</b><span>Click your creatures. Attacking:</span>
       <div class="seg">${opps.map(i => html`<button class=${tgt === i ? 'on' : ''} style=${{ '--seat': SEAT_COLORS[i] }} onClick=${() => ui.set({ attackTarget: i })}>${st.players[i].name}</button>`)}</div>
       <button class="btn small" onClick=${allIn}>All at ${st.players[tgt]?.name}</button>
-      <button class="btn" onClick=${() => send({ t: 'declareAttackers', attacks: {} })}>No attack</button>
-      <button class="btn primary" disabled=${!n} onClick=${() => { send({ t: 'declareAttackers', attacks: u.attack }); ui.set({ attack: {} }); }}>Attack with ${n}</button>
+      <button class="btn" onClick=${() => declare({})}>No attack</button>
+      <button class="btn primary" disabled=${!n} onClick=${() => declare(u.attack)}>Attack with ${n}</button>
     </div>`;
   }
   if (step === 'blockers' && st.combat && E.defenders(st).includes(me) && !st.combat.blocksDone[me]) {
     const mine = Object.entries(st.combat.attackers).filter(([, d]) => +d === me).map(([a]) => a);
     const n = Object.keys(u.block).length;
-    const menaceWarn = mine.filter(a => E.kwOf(st, st.cards[a]).has('menace') && Object.values(u.block).filter(x => x === a).length === 1);
+    const nb = a => Object.values(u.block).filter(x => x === a).length;
+    const menaceWarn = mine.filter(a => E.kwOf(st, st.cards[a]).has('menace') && nb(a) === 1);
+    const sixWarn = mine.filter(a => /can't be blocked except by six or more creatures/.test(def(st.cards[a]).text || '') && nb(a) > 0 && nb(a) < 6);
     return html`<div class="combatbar block">
       <b>You're being attacked by ${mine.length}</b><span>${u.pendingBlocker ? `Now click the attacker ${shortName(def(st.cards[u.pendingBlocker]).name)} blocks` : 'Click one of your untapped creatures, then the attacker it blocks.'}</span>
-      ${menaceWarn.length ? html`<span class="tag warn">Menace needs 2+ blockers</span>` : ''}
+      ${menaceWarn.length ? html`<span class="tag warn">Menace needs 2+ blockers</span>` : ''}${sixWarn.length ? html`<span class="tag warn">${shortName(def(st.cards[sixWarn[0]]).name)} needs 6+ blockers</span>` : ''}
       <button class="btn" onClick=${() => send({ t: 'declareBlockers', blocks: {} })}>No blocks</button>
-      <button class="btn primary" disabled=${!n || (st.auto && menaceWarn.length)} title=${st.auto && menaceWarn.length ? 'A creature with menace needs two or more blockers' : ''} onClick=${() => { send({ t: 'declareBlockers', blocks: u.block }); ui.set({ block: {} }); }}>Block with ${n}</button>
+      <button class="btn primary" disabled=${!n || (st.auto && (menaceWarn.length || sixWarn.length))} title=${st.auto && menaceWarn.length ? 'A creature with menace needs two or more blockers' : st.auto && sixWarn.length ? "It can't be blocked except by six or more creatures" : ''} onClick=${() => { const go = () => { send({ t: 'declareBlockers', blocks: u.block }); ui.set({ block: {} }); }; if (menaceWarn.length) return openDialog('confirm', { title: 'Block anyway?', text: 'A creature with menace can only be blocked by two or more creatures.', ok: 'Block anyway', onOk: go }); go(); }}>Block with ${n}</button>
     </div>`;
   }
   return null;
@@ -556,10 +599,14 @@ function ArrowLayer({ st }) {
 
 // ---------------------------------------------------------------- log
 function LogPanel({ st }) {
-  const ref = useRef();
-  useEffect(() => { if (ref.current) ref.current.scrollTop = ref.current.scrollHeight; }, [st.log.length]);
-  return html`<aside class="log"><div class="log-h"><b>Game log</b><button class="iconbtn" onClick=${() => ui.set({ logOpen: false })}>✕</button></div>
-    <div class="log-b" ref=${ref}>${st.log.slice(-300).map(l => html`<div class=${'ll' + (l.turnStart ? ' turn' : '') + (l.big ? ' big' : '') + (l.auto ? ' auto' : '')} style=${{ '--seat': l.p != null ? SEAT_COLORS[l.p] : '#999' }}>${l.msg}</div>`)}</div></aside>`;
+  const ref = useRef(); const stick = useRef(true);
+  const [all, setAll] = useState(false); const [quiet, setQuiet] = useState(false);
+  // follow new lines only while you're at the bottom, so reading back isn't interrupted
+  useEffect(() => { if (ref.current && stick.current) ref.current.scrollTop = ref.current.scrollHeight; }, [st.log.length, all, quiet]);
+  const onScroll = e => { const el = e.currentTarget; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40; };
+  const lines = st.log.filter(l => quiet || !l.quiet); const shown = all ? lines : lines.slice(-300);
+  return html`<aside class="log"><div class="log-h"><b>Game log</b><label class="log-q" title="Show mana taps, tapping and untapping"><input type="checkbox" checked=${quiet} onChange=${e => setQuiet(e.target.checked)} /> details</label><button class="iconbtn" onClick=${() => ui.set({ logOpen: false })}>✕</button></div>
+    <div class="log-b" ref=${ref} onScroll=${onScroll}>${!all && lines.length > shown.length ? html`<button class="btn small ghost log-more" onClick=${() => { stick.current = false; setAll(true); }}>Show ${lines.length - shown.length} earlier lines</button>` : ''}${shown.map(l => html`<div class=${'ll' + (l.turnStart ? ' turn' : '') + (l.big ? ' big' : '') + (l.auto ? ' auto' : '') + (l.quiet ? ' quiet' : '')} style=${{ '--seat': l.p != null ? SEAT_COLORS[l.p] : '#999' }}>${l.msg}</div>`)}</div></aside>`;
 }
 
 // ---------------------------------------------------------------- undo banner / reveal / toasts
@@ -616,7 +663,7 @@ function GameOver({ st, onLeave }) {
     <p>${st.how}${st.turn.n ? ` · turn ${st.turn.n}` : ''}</p>
     <table class="over-table"><tr><th>Player</th><th>Deck</th><th>Life</th><th>Result</th></tr>${st.players.map((p, i) => html`<tr><td style=${{ color: SEAT_COLORS[i] }}>${p.name}</td><td>${p.deck} (${shortName(p.commander)})</td><td>${p.life}</td><td>${i === w ? 'Winner' : p.lost ? p.why : '—'}</td></tr>`)}</table>
     <p class="hint">Recorded in your records. Called it by mistake? Walk it back from the top bar.</p>
-    <div class="actions center"><button class="btn" onClick=${() => setHide(true)}>Look at the board</button><button class="btn" onClick=${doWalkBack}>↶ Walk back</button><button class="btn primary" onClick=${onLeave}>Back to lobby</button></div>
+    <div class="actions center"><button class="btn" onClick=${() => setHide(true)}>Look at the board</button><button class="btn" onClick=${() => doWalkBack()}>↶ Walk back</button><button class="btn primary" onClick=${onLeave}>Back to lobby</button></div>
   </div></div>`;
 }
 
@@ -625,8 +672,8 @@ export function canPlayNow(st, p, c) {
   if (!c || st.phase !== 'play' || st.over || st.players[p]?.lost) return false;
   const d = def(c);
   const myMain = st.turn.active === p && ['main1', 'main2'].includes(st.turn.step) && !st.stack.length;
-  if (isType(d, 'Land')) return c.zone === 'hand' && myMain && st.players[p].landDrops < 1;
-  const instantish = /Instant/.test(d.type || '') || (d.kw || []).includes('Flash');
+  if (isType(d, 'Land')) return c.zone === 'hand' && myMain && st.players[p].landDrops < E.landLimit(st, p);
+  const instantish = /Instant/.test(d.type || '') || (d.kw || []).includes('Flash') || (E.planeName(st) === 'Akoum' && /Enchantment/.test(d.type || ''));
   if (!instantish && !myMain) return false;
   try { return !!E.autoPay(st, p, E.spellCost(st, p, c), 0); } catch { return false; }
 }
@@ -634,7 +681,7 @@ export function canActivate(st, p, c) {
   if (st.phase !== 'play' || st.over) return false;
   const d = def(c);
   const myMain = st.turn.active === p && ['main1', 'main2'].includes(st.turn.step) && !st.stack.length;
-  for (const ab of activatedAbilities(d)) {
+  for (const ab of [...activatedAbilities(d), ...E.borrowedAbilities(st, c)]) {
     if (ab.mana || ['Ninjutsu', 'Mountaincycling', 'Plainscycling', 'Basic landcycling', 'Foretell', 'Flashback', 'Unearth', 'Crew'].includes(ab.keyword)) continue;
     const cost = ab.cost || '';
     if (/\{T\}/.test(cost) && (c.tapped || (E.isCreature(st, c) && c.sick && !E.kwOf(st, c).has('haste')))) continue;

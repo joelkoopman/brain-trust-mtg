@@ -13,6 +13,8 @@ class Pause { constructor(who, spec) { this.who = who; this.spec = spec; } }
 export function getScript(it) { if (!it || !it.sc) return null; const s = SCRIPTS[it.sc.card]; return s ? s[it.sc.key] || null : null; }
 export function hasScript(name, key) { return !!(SCRIPTS[name] && SCRIPTS[name][key]); }
 export function cardIsScripted(name) { return !!SCRIPTS[name]; }
+// Casting is automatic only if the script also knows what an Aura enchants; otherwise the cast dialog lets you pick it.
+export function castIsScripted(name, d) { const S = SCRIPTS[name]; if (!S) return false; return !(/\bAura\b/.test(d?.type || '') && !(S.enters && S.enters.aura)); }
 
 function lkiOf(st, c) {
   if (!c) return null;
@@ -60,7 +62,7 @@ export function isQuick(st, it) {
 // Before casting or activating: a spell or ability whose required targets don't exist can't be put on the stack.
 export function targetProblem(st, p, c, opts = {}) {
   if (!st.auto) return null;
-  const name = def(c).name; const S = SCRIPTS[name]; if (!S) return null;
+  const name = opts.via || def(c).name; const S = SCRIPTS[name]; if (!S) return null;
   let key;
   if (opts.actText != null) { const i = (S.act || []).findIndex(x => x.match.test(opts.actText)); if (i < 0) return null; key = 'act' + i; }
   else key = opts.face === 1 && S.adventure ? 'adventure' : S.spell ? 'spell' : null;
@@ -73,7 +75,7 @@ export function targetProblem(st, p, c, opts = {}) {
 }
 export function actIsScripted(name, text) { const S = SCRIPTS[name]; return !!(S && S.act && S.act.some(x => x.match.test(text || ''))); }
 export function prepareActivated(st, item, c, a) {
-  const name = def(c).name; const S = SCRIPTS[name]; if (!S || !S.act) return;
+  const name = a.via || def(c).name; const S = SCRIPTS[name]; if (!S || !S.act) return;
   const i = S.act.findIndex(x => x.match.test(a.text || ''));
   if (i < 0) return;
   item.sc = { card: name, key: 'act' + i };
@@ -85,7 +87,7 @@ export function prepareActivated(st, item, c, a) {
 // ---------------------------------------------------------------- announce: modes, special costs, targets
 function modeSpec(ctx, s) {
   const m = typeof s.modes === 'function' ? s.modes(ctx) : s.modes;
-  return { type: 'mode', prompt: m.prompt || 'Choose a mode', options: m.list.map((label, i) => ({ v: i, label })), min: m.min ?? 1, max: m.max ?? 1, extra: m.extra };
+  return { type: 'mode', prompt: m.prompt || ((m.max ?? 1) > 1 ? ((m.min ?? 1) > 0 ? 'Choose one or more' : 'Choose any number') : 'Choose one'), options: m.list.map((label, i) => ({ v: i, label })), min: m.min ?? 1, max: m.max ?? 1, extra: m.extra };
 }
 function targetGroups(ctx, s) { if (!s.targets) return []; const g = typeof s.targets === 'function' ? s.targets(ctx) : s.targets; return (g || []).filter(Boolean); }
 export function announceNeed(st, it) {
@@ -93,7 +95,7 @@ export function announceNeed(st, it) {
   const s = getScript(it); if (!s) return null;
   const ctx = baseCtx(st, it);
   if (s.modes && it.mode == null) return { step: 'mode', who: it.ctrl, spec: modeSpec(ctx, s) };
-  if (s.cost && !it.costPaid) { const spec = s.cost.auto ? { type: 'auto' } : s.cost.spec(ctx); if (spec) return { step: 'cost', who: it.ctrl, spec }; }
+  if (s.cost && !it.costPaid) { const spec = s.cost.auto ? { type: 'auto' } : s.cost.spec(ctx); if (spec && spec.options && /sacrific/i.test(spec.prompt || '')) spec.options = spec.options.filter(i => E.canSacrifice(st, C(st, i))); if (spec) return { step: 'cost', who: it.ctrl, spec }; }
   if (it.tg == null) {
     const groups = targetGroups(ctx, s);
     if (groups.length) return { step: 'targets', who: it.ctrl, spec: { type: 'targets', groups: groups.map(g => ({ prompt: g.prompt, min: g.min ?? 1, max: g.max ?? 1, distinct: g.distinct, options: legal(st, it, g) })), optional: !!s.optional } };
@@ -190,6 +192,7 @@ export function legal(st, it, g) {
       if (g.type === 'permanent' && g.nonland && E.isLand(c)) continue;
       if (g.other && c.iid === it.iid) continue;
       if (!ctrlOk(c) || hexproofFor(st, c, me) || !ok({}, c)) continue;
+      if (E.protectedFrom(st, c, C(st, it.iid))) continue; // protection: can't be targeted by it
       out.push({ kind: 'card', id: c.iid, label: shortName(E.cname(st, c.iid)), owner: c.ctrl });
     }
   }
@@ -231,6 +234,23 @@ export function resolveScripted(st, answers) {
 function restore(st, snap, keepLog, logLen) {
   for (const k of Object.keys(st)) delete st[k];
   Object.assign(st, snap); keepLog.length = logLen; st.log = keepLog;
+}
+// The answer used when the player who must choose is out of the game: decline / the least they can choose.
+export function defaultAnswer(st, d) {
+  const s = d.spec || {}; const opts = s.options || [];
+  switch (s.type) {
+    case 'yesno': return false;
+    case 'cards': return opts.slice(0, s.min || 0);
+    case 'pick': return opts[0]?.v ?? opts[0];
+    case 'number': return s.min ?? 0;
+    case 'distribute': return opts.length ? { [opts[0]]: s.total || 0 } : {};
+    case 'arrange': return s.cards ? { top: s.cards, bottom: [], graveyard: [] } : {};
+    default: return null;
+  }
+}
+// A choice waiting on someone who just left: answer it for them so the game can go on.
+export function skipDecisionOf(st, who) {
+  for (let g = 0; g < 20 && st.decision && st.decision.who === who; g++) { const d = st.decision; E.log(st, who, `${E.pname(st, who)} is out, so their choice is skipped`, { auto: true }); choose(st, { p: who, v: defaultAnswer(st, d) }); }
 }
 export function choose(st, a) {
   const d = st.decision; if (!d || a.p !== d.who) return;
@@ -323,7 +343,11 @@ function runCtx(st, it, answers) {
     random: n => Math.floor(rand(st) * n),
     // ---- asking
     ask(who, spec) { if (k < answers.length) return answers[k++]; throw new Pause(who, spec); },
-    may(prompt, who = me, show) { return !!ctx.ask(who, show && show.length ? { type: 'yesno', prompt, show } : { type: 'yesno', prompt }); },
+    may(prompt, who = me, show, priv) {
+      // a question that names a card others can't see (top of a library, a hand, a face-down card) is shown only to the chooser
+      if (priv == null) priv = Object.values(st.cards).some(c => c.owner === who && !c.revealed && (c.zone === 'library' || c.zone === 'hand' || (c.zone === 'exile' && c.exiledFaceDown)) && shortName(def(c).name).length > 2 && prompt.includes(shortName(def(c).name)) && !(show || []).includes(c.iid));
+      return !!ctx.ask(who, { type: 'yesno', prompt, ...(show && show.length ? { show } : {}), ...(priv ? { private: true } : {}) });
+    },
     pick(prompt, options, who = me) { const v = ctx.ask(who, { type: 'pick', prompt, options }); return options.some(o => o.v === v) ? v : options[0]?.v; },
     chooseCards(o) {
       const opts = o.options.filter(i => C(st, i));
@@ -400,7 +424,8 @@ function runCtx(st, it, answers) {
     toLibrary(c, pos) { const iid = c?.iid ?? c; L(`${shortName(E.cname(st, iid))} goes to the ${pos === 'bottom' ? 'bottom' : 'top'} of its owner's library`); E.move(st, iid, 'library', { pos }); },
     toBattlefield(c, opts = {}) { const iid = c?.iid ?? c; E.move(st, iid, 'battlefield', { ctrl: opts.ctrl ?? me, tapped: opts.tapped, extraCounters: opts.counters }); L(`${shortName(E.cname(st, iid))} enters the battlefield${opts.tapped ? ' tapped' : ''}`); },
     toGraveyard(c) { E.move(st, c?.iid ?? c, 'graveyard'); },
-    sacrifice(c) { const iid = c?.iid ?? c; L(`${E.pname(st, C(st, iid).ctrl)} sacrifices ${shortName(E.cname(st, iid))}`); E.move(st, iid, 'graveyard'); },
+    canSacrifice(c) { return E.canSacrifice(st, C(st, c?.iid ?? c)); },
+    sacrifice(c) { const iid = c?.iid ?? c; if (!E.canSacrifice(st, C(st, iid))) { L(`${shortName(E.cname(st, iid))} can't be sacrificed (Assault Suit)`); return; } L(`${E.pname(st, C(st, iid).ctrl)} sacrifices ${shortName(E.cname(st, iid))}`); E.move(st, iid, 'graveyard'); },
     tap(c) { const x = C(st, c?.iid ?? c); if (x) { x.tapped = true; L(`${shortName(E.cname(st, x.iid))} becomes tapped`); } },
     untap(c) { const x = C(st, c?.iid ?? c); if (x) x.tapped = false; },
     eot(c, mod) { const x = C(st, c?.iid ?? c); if (!x || x.zone !== 'battlefield') return; x.eot.push(mod); },
@@ -451,12 +476,26 @@ function runCtx(st, it, answers) {
     castFree(iid) { E.castSpell(st, { p: me, iid, free: true, sfx: 'f' + it.id }); },
     // a copy of a card, cast as a spell (it stops existing when it leaves the stack)
     castCopy(name) { const iid = E.newCardPublic(st, { name, owner: me, ctrl: me, zone: 'exile', token: 'copy', copyOf: name }); st.z[me].exile.push(iid); E.castSpell(st, { p: me, iid, free: true, sfx: 'c' + it.id }); },
+    // Copy a spell on the stack (Reverberate, Tzaangor Shaman). A copy isn't cast: no cast triggers, no cascade, no spell count.
+    // It keeps X, modes and kicker; its controller picks targets again (the same ones are fine).
+    copySpell(spellId) {
+      const orig = st.stack.find(s => s.id === spellId && s.kind === 'spell'); if (!orig) { L('The spell is gone, so there is nothing to copy'); return null; }
+      const oc = C(st, orig.iid); const name = oc ? def(oc).name : orig.src;
+      const iid = E.newCardPublic(st, { name, owner: me, ctrl: me, zone: 'stack', token: 'copy', copyOf: name });
+      const cp = JSON.parse(JSON.stringify(orig)); cp.id = orig.id + 'c' + it.id; cp.iid = iid; cp.ctrl = me; cp.copy = true; cp.from = 'copy'; cp.costPaid = true; cp.free = true;
+      delete cp.flashback; delete cp.rebound; delete cp.alt;
+      if (cp.tg != null && cp.sc) { cp.tgWas = cp.tg; cp.tg = null; }
+      st.stack.push(cp); st.passes = {};
+      L(`${E.pname(st, me)} copies ${shortName(orig.label || name)}${orig.x != null ? ` (X=${orig.x})` : ''}`);
+      return cp.id;
+    },
     copyToken(name, n = 1, ctrl = me, except) { return E.tokenBatch(st, () => ctx.copyToken1(name, n, ctrl, except)); },
     copyToken1(name, n = 1, ctrl = me, except) { const made = []; for (let k = 0; k < n; k++) { const iid = E.newCardPublic(st, { name, owner: ctrl, ctrl, zone: 'none', token: 'copy', copyOf: name, copyExcept: except || null }); E.move(st, iid, 'battlefield', { ctrl, copyExcept: except || null }); made.push(iid); } if (made.length) L(`${E.pname(st, ctrl)} creates ${n > 1 ? n + ' tokens that are copies' : 'a token copy'} of ${shortName(name)}`); return made; },
     attach(eq, to) { const e = C(st, eq?.iid ?? eq), t = C(st, to?.iid ?? to); if (!e || !t || e.zone !== 'battlefield' || t.zone !== 'battlefield') return; e.attachedTo = t.iid; L(`${shortName(E.cname(st, e.iid))} is attached to ${shortName(E.cname(st, t.iid))}`); },
     phaseOut(c) { E.phaseOut(st, c?.iid ?? c); },
     winGame(p = me, why) { L(`${E.pname(st, p)} wins${why ? ' — ' + why : ''}`, p); E.endGame(st, p, why || 'card effect'); },
     preventDamageTo(p) { st.preventAll = st.preventAll || {}; st.preventAll[p] = st.turn.n; L(`All damage that would be dealt to ${E.pname(st, p)} this turn is prevented`, p); },
+    planeswalk(why) { E.planeswalk(st, why); },
     becomeMonarch(p = me) { E.setMonarch(st, p); L(`${E.pname(st, p)} becomes the monarch`, p); },
     gainControl(c, p, opts = {}) { const x = C(st, c?.iid ?? c); if (!x || x.ctrl === p) return; const prev = x.ctrl; x.ctrl = p; x.sick = true; if (opts.whileSrc) { const w = C(st, opts.whileSrc); x.ctrlWhile = { src: opts.whileSrc, zc: w?.zc, ctrl: p, prev }; } L(`${E.pname(st, p)} gains control of ${shortName(E.cname(st, x.iid))}`); },
     reflexive(key, data = {}, text) { const c = C(st, it.iid) || { iid: it.iid, ctrl: me, owner: me, name: it.src }; E.pushTrigger(st, c, text || 'When you do…', shortName(it.src), { sc: { card: it.sc.card, key }, data: { ...ctx.data, ...data }, ctrl: me }); },
@@ -497,13 +536,35 @@ export function currentDecision(st) {
   if (pa) return { who: pa.who, kind: 'announce', step: pa.step, itemId: pa.item.id, title: pa.item.label || pa.item.src, iid: pa.item.iid, spec: pa.spec };
   return null;
 }
+// Attack requirements and restrictions the declared attack misses (shown as a reminder; the player can still go ahead).
+export function attackReminders(st, p, attacks) {
+  if (!st.auto) return [];
+  const out = []; const nm = c => shortName(E.cname(st, c.iid));
+  const able = c => c.ctrl === p && E.isCreature(st, c) && !c.tapped && (!c.sick || E.kwOf(st, c).has('haste')) && !/Defender/.test(def(c).text || '') && !E.kwOf(st, c).has("can't attack");
+  const mine = st.bf.map(a => E.getCard(st, a)).filter(c => c && able(c));
+  for (const c of mine) {
+    const at = attacks[c.iid];
+    if (c.mustAttack && c.mustAttack.turn === st.turn.n && !E.alive(st).includes(c.mustAttack.p)) continue;
+    if (c.mustAttack && c.mustAttack.turn === st.turn.n && String(at) !== String(c.mustAttack.p)) out.push(`${nm(c)} must attack ${E.pname(st, c.mustAttack.p)} this combat if able.`);
+    else if (def(c).name === 'Khârn the Betrayer' && at == null) out.push(`${nm(c)} attacks each combat if able.`);
+    else if (c.goaded && at == null) out.push(`${nm(c)} is goaded, so it attacks each combat if able.`);
+    if (at != null && def(c).name === 'Bloodthirster' && c.attackedWho?.turn === st.turn.n && c.attackedWho.ps.includes(String(at))) out.push(`${nm(c)} can't attack a player it already attacked this turn.`);
+    if (at != null && st.bf.some(x => { const e = E.getCard(st, x); return e && e.attachedTo === c.iid && def(e).name === 'Assault Suit' && e.ctrl === +at; })) out.push(`${nm(c)} can't attack ${E.pname(st, +at)} (Assault Suit).`);
+  }
+  const seeker = st.bf.some(a => { const e = E.getCard(st, a); return e && e.ctrl !== p && def(e).name === 'Seeker of Slaanesh'; });
+  if (seeker && mine.length && !Object.keys(attacks).length) out.push('Seeker of Slaanesh: you must attack with at least one creature if able.');
+  return out;
+}
 // Can a creature block an attacker? Returns null if fine, else the reason.
 export function blockProblem(st, blocker, attacker) {
   const kb = E.kwOf(st, blocker), ka = E.kwOf(st, attacker);
+  if (E.planeName(st) === 'Tazeem') return "Creatures can't block (Tazeem)";
   if (ka.has('unblockable')) return `${shortName(def(attacker).name)} can't be blocked`;
+  if (E.protectedFrom(st, attacker, blocker)) return `${shortName(def(attacker).name)} has protection from ${E.protectionOf(st, attacker).label}`;
   if (ka.has('flying') && !kb.has('flying') && !kb.has('reach')) return `${shortName(def(attacker).name)} has flying`;
   if (ka.has('islandwalk') && st.bf.some(a => { const e = E.getCard(st, a); return e.ctrl === blocker.ctrl && /Island/.test(def(e).type || ''); })) return `${shortName(def(attacker).name)} has islandwalk`;
-  if (/can't block/i.test(def(blocker).text || '') && !/can't block (?:creatures|this turn)/.test(def(blocker).text || '')) return `${shortName(def(blocker).name)} can't block`;
+  const ownText = (def(blocker).text || '').replace(/"[^"]*"/g, ''); // ignore abilities quoted for tokens it makes
+  if (/can't block/i.test(ownText) && !/can't block (?:creatures|this turn)/.test(ownText)) return `${shortName(def(blocker).name)} can't block`;
   if (st.bf.some(x => { const e = E.getCard(st, x); return e && e.attachedTo === blocker.iid && /can't attack or block/.test(def(e).text || ''); })) return `${shortName(def(blocker).name)} can't block (Observed Stasis)`;
   if (/can't be blocked by creatures with greater power/.test(def(attacker).text || '') && E.pt(st, blocker)[0] > E.pt(st, attacker)[0]) return `${shortName(def(attacker).name)} can't be blocked by creatures with greater power`;
   if (kb.has("can't block")) return `${shortName(def(blocker).name)} can't block this turn`;

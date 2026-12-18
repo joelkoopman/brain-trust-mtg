@@ -29,10 +29,13 @@ async function firebaseImpl() {
         if (!u) { user = null; cb(null); return; }
         user = { uid: u.uid, name: (u.displayName || u.email || 'Player').split(' ')[0], fullName: u.displayName, email: u.email, photo: u.photoURL };
         // The database rules decide who is the admin (only the admin may read the whole allowlist) and who may play.
-        let admin = false, allowed = false;
-        try { await D.get(R('allowed')); admin = true; } catch { admin = false; }
-        try { allowed = admin || (await D.get(R('allowed/' + emailKey(u.email)))).val() === true; } catch { allowed = admin; }
-        user.allowed = allowed; user.admin = admin;
+        let admin = false, allowed = false, failed = false;
+        // "permission denied" means no; anything else (offline, a hiccup) is retried, and if it keeps failing we say so
+        const tryGet = async path => { for (let k = 0; k < 3; k++) { try { return { ok: true, v: (await D.get(R(path))).val() }; } catch (e) { if (/permission/i.test(e?.message || e?.code || '')) return { ok: false, denied: true }; await new Promise(r => setTimeout(r, 600 * (k + 1))); } } return { ok: false, denied: false }; };
+        const ad = await tryGet('allowed'); admin = ad.ok;
+        if (!admin) { const al = await tryGet('allowed/' + emailKey(u.email)); allowed = al.ok && al.v === true; failed = !al.ok && !al.denied && !ad.denied; }
+        else allowed = true;
+        user.allowed = allowed; user.admin = admin; user.checkFailed = failed;
         if (allowed) { try { const pr = (await D.get(R('users/' + u.uid))).val(); if (pr?.name) user.name = pr.name; await D.update(R('users/' + u.uid), { email: u.email, name: user.name }); } catch { } }
         cb(user);
       });

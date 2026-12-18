@@ -1,0 +1,17 @@
+import { cards as CARDS, E, A, put, toGy, resolveAll, check, report } from './harness.mjs';
+const { DB } = CARDS;
+const st = E.newState(); const actions = []; let n = 0; const act = a => { a.seed = a.seed ?? ((++n) * 7919 + 13); actions.push(a); E.apply(st, a); return st; };
+act({ t: 'setup', p: 0, seats: ['Necron Dynasties', 'Tyranid Swarm'].map((d, i) => ({ uid: 'u' + i, name: ['Ann', 'Bob'][i], deck: d, commander: DB.decks[d].commander })), seed: 42, first: 0, auto: true, quick: true });
+[0, 1].forEach(i => act({ t: 'keep', p: i, bottom: [] })); const g = { st, act, actions }; resolveAll(g); act({ t: 'toStep', p: 0, step: 'main1' }); resolveAll(g);
+const tz = put(g, 0, 'Trazyn the Infinite');
+const arts = st.z[0].library.map(i => st.cards[i]).filter(c => /Artifact/.test(CARDS.def(c).type || '') && !/Creature/.test(CARDS.def(c).type || '') && CARDS.activatedAbilities(CARDS.def(c)).some(a => !a.keyword && !a.mana));
+check('there is an artifact with an activated ability to test with', arts.length > 0, arts.map(c => c.name));
+const ac = arts[0]; toGy(g, 0, ac.name);
+const ab = E.borrowedAbilities(st, st.cards[tz]);
+check('Trazyn has the activated abilities of artifact cards in your graveyard', ab.some(x => x.via === ac.name), ab.map(x => x.via + ': ' + x.text));
+const x = ab.find(y => y.via === ac.name);
+act({ t: 'activate', p: 0, iid: tz, text: x.text, via: x.via, tap: /\{T\}/.test(x.cost || '') });
+const it = st.stack[st.stack.length - 1];
+check('activating it uses that card\'s automation', it && it.sc && it.sc.card === ac.name, it && it.sc);
+check('opponent creature has none', E.borrowedAbilities(st, st.cards[put(g, 1, 'Biophagus')]).length === 0);
+process.exit(report() ? 1 : 0);
