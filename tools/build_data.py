@@ -33,7 +33,7 @@ for t in tk.values():
     norm,art,small=img(t)
     tokens[t['id']]={'id':t['id'],'name':t['name'],'type':t.get('type_line'),'text':t.get('oracle_text',''),'power':t.get('power'),'toughness':t.get('toughness'),'colors':t.get('colors',[]),'kw':t.get('keywords',[]),'img':norm,'art':art,'produced':t.get('produced_mana',[])}
 out_decks={}
-meta={'Revival Trance':{'colors':'RWB','game':'FF VI'},'Limit Break':{'colors':'RGW','game':'FF VII'},'Counter Blitz':{'colors':'GWU','game':'FF X'},'Scions & Spellcraft':{'colors':'WUB','game':'FF XIV'}}
+meta={'Revival Trance':{'colors':'RWB','game':'FF VI'},'Limit Break':{'colors':'RGW','game':'FF VII'},'Counter Blitz':{'colors':'GWU','game':'FF X'},'Scions & Spellcraft':{'colors':'WUB','game':'FF XIV'},'Forces of the Imperium':{'colors':'WUB','game':'Warhammer 40K'},'Necron Dynasties':{'colors':'B','game':'Warhammer 40K'},'The Ruinous Powers':{'colors':'UBR','game':'Warhammer 40K'},'Tyranid Swarm':{'colors':'GUR','game':'Warhammer 40K'}}
 for dn,cs in decks.items():
     lst=[]; cmd=None; toks=set()
     for c in cs:
@@ -41,7 +41,7 @@ for dn,cs in decks.items():
         lst.append([nm,c['count']])
         if c['section']=='commander': cmd=nm
         toks.update(byname[nm]['tokens'])
-    legends=[nm for nm,_ in lst if 'Legendary Creature' in (byname[nm]['type'] or '')]
+    legends=[nm for nm,_ in lst if 'Legendary' in (byname[nm]['type'] or '') and 'Creature' in (byname[nm]['type'] or '').split(' — ')[0]]
     out_decks[dn]={'name':dn,'commander':cmd,'legendOptions':legends,'cards':lst,'tokens':sorted(toks),**meta[dn]}
     print(dn, sum(x[1] for x in lst), cmd, len(legends), [tokens[t]['name'] for t in toks])
 json.dump({'cards':byname,'tokens':tokens,'decks':out_decks},open('../carddb.json','w'),separators=(',',':'))
