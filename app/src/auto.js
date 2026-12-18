@@ -457,6 +457,7 @@ function runCtx(st, it, answers) {
     phaseOut(c) { E.phaseOut(st, c?.iid ?? c); },
     winGame(p = me, why) { L(`${E.pname(st, p)} wins${why ? ' — ' + why : ''}`, p); E.endGame(st, p, why || 'card effect'); },
     preventDamageTo(p) { st.preventAll = st.preventAll || {}; st.preventAll[p] = st.turn.n; L(`All damage that would be dealt to ${E.pname(st, p)} this turn is prevented`, p); },
+    planeswalk(why) { E.planeswalk(st, why); },
     becomeMonarch(p = me) { E.setMonarch(st, p); L(`${E.pname(st, p)} becomes the monarch`, p); },
     gainControl(c, p, opts = {}) { const x = C(st, c?.iid ?? c); if (!x || x.ctrl === p) return; const prev = x.ctrl; x.ctrl = p; x.sick = true; if (opts.whileSrc) { const w = C(st, opts.whileSrc); x.ctrlWhile = { src: opts.whileSrc, zc: w?.zc, ctrl: p, prev }; } L(`${E.pname(st, p)} gains control of ${shortName(E.cname(st, x.iid))}`); },
     reflexive(key, data = {}, text) { const c = C(st, it.iid) || { iid: it.iid, ctrl: me, owner: me, name: it.src }; E.pushTrigger(st, c, text || 'When you do…', shortName(it.src), { sc: { card: it.sc.card, key }, data: { ...ctx.data, ...data }, ctrl: me }); },
@@ -500,6 +501,7 @@ export function currentDecision(st) {
 // Can a creature block an attacker? Returns null if fine, else the reason.
 export function blockProblem(st, blocker, attacker) {
   const kb = E.kwOf(st, blocker), ka = E.kwOf(st, attacker);
+  if (E.planeName(st) === 'Tazeem') return "Creatures can't block (Tazeem)";
   if (ka.has('unblockable')) return `${shortName(def(attacker).name)} can't be blocked`;
   if (ka.has('flying') && !kb.has('flying') && !kb.has('reach')) return `${shortName(def(attacker).name)} has flying`;
   if (ka.has('islandwalk') && st.bf.some(a => { const e = E.getCard(st, a); return e.ctrl === blocker.ctrl && /Island/.test(def(e).type || ''); })) return `${shortName(def(attacker).name)} has islandwalk`;

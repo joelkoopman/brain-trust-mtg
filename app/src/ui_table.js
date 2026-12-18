@@ -32,6 +32,7 @@ export function GameView({ g, onLeave }) {
     <div class="tablewrap">
       <div class="table">
         <div class=${'opps n' + seatOrder.length}>${seatOrder.map(i => html`<${Seat} st=${st} i=${i} me=${me} compact />`)}</div>
+        ${st.planes?.cur ? html`<${PlaneBar} st=${st} me=${me} />` : ''}
         <div class="mine"><${Seat} st=${st} i=${mySeatIdx} me=${me} /></div>
       </div>
       <${StackPanel} st=${st} me=${me} />
@@ -131,7 +132,8 @@ function TopBar({ st, me, meta, onLeave }) {
     { sep: true },
     { label: (u.sound ? 'Turn sound off' : 'Turn sound on'), onClick: () => { localStorage.setItem('bt-sound', u.sound ? '0' : '1'); ui.set({ sound: !u.sound }); } },
     { label: (u.logOpen ? 'Hide' : 'Show') + ' game log', onClick: () => ui.set({ logOpen: !u.logOpen }) },
-    net.isLocal() ? { label: 'Play as…', sub: st.players.map((p, i) => ({ label: p.name, onClick: () => ui.set({ hotseat: i }) })) } : null,
+    G.hasBots() && !st.over ? { label: meta?.botsPaused ? 'Let the computer continue' : 'Pause the computer', onClick: () => meta?.botsPaused ? G.resumeBots() : G.pauseBots('Paused from the menu.') } : null,
+    net.isLocal() ? { label: 'Play as…', sub: st.players.map((p, i) => p.bot ? null : ({ label: p.name, onClick: () => ui.set({ hotseat: i }) })).filter(Boolean) } : null,
     { label: 'Back to lobby', onClick: onLeave },
   ];
   const jump = s => { if (!mine || st.stack.length) return; const order = E.STEPS; if (order.indexOf(s) > order.indexOf(step)) send({ t: 'toStep', step: s }); };
@@ -143,6 +145,7 @@ function TopBar({ st, me, meta, onLeave }) {
     <nav class="phases">${PHASE_GROUPS.map(([lbl, steps]) => html`<div class=${'pg' + (steps.includes(step) ? ' cur' : '')}>
       <span class="pg-l">${lbl}</span><div class="pg-steps">${steps.map(s => html`<button class=${'step' + (s === step ? ' on' : '') + (E.STEPS.indexOf(s) < E.STEPS.indexOf(step) ? ' past' : '')} disabled=${!mine || E.STEPS.indexOf(s) <= E.STEPS.indexOf(step)} onClick=${() => jump(s)} title=${E.STEP_LABEL[s]}>${E.STEP_LABEL[s]}</button>`)}</div></div>`)}</nav>
     <div class="tb-right">
+      ${meta?.botsPaused && G.hasBots() && !st.over ? html`<button class="btn bot-resume" title=${meta.botsWhy || 'The computer is paused.'} onClick=${() => G.resumeBots()}>⏸ Computer paused · Continue it</button>` : ''}
       <${MainButton} st=${st} me=${me} />
       <button class="btn ghost" title="Undo the last action (Ctrl+Z)" onClick=${doWalkBack}>↶ Undo</button>
       <button class="btn ghost" title="See this turn's actions and rewind to any point" onClick=${openRewind}>⟲ Rewind</button>
@@ -190,6 +193,29 @@ function MainButton({ st, me }) {
 }
 
 // ---------------------------------------------------------------- seat (player area)
+// ---------- Planechase: the shared plane, its text and the planar die ----------
+function PlaneBar({ st, me }) {
+  const P = st.planes; const c = st.cards[P.cur]; if (!c) return null; const d = def(c);
+  const lines = (d.text || '').split('\n').filter(Boolean);
+  const chaos = lines.filter(l => /^Whenever chaos ensues/i.test(l)); const rest = lines.filter(l => !chaos.includes(l));
+  const counters = Object.entries(c.counters || {}).filter(([, v]) => v > 0);
+  const canRoll = me >= 0 && E.canRollPlanar(st, me); const cost = E.planarRollCost(st);
+  let pay = null; if (canRoll && cost > 0) { try { pay = E.autoPay(st, me, parseCost(`{${cost}}`), 0); } catch { pay = null; } }
+  const afford = cost === 0 || !!pay;
+  const last = P.last && P.last.turn === st.turn.n ? P.last : null;
+  const lastText = last ? `${st.players[last.by]?.name} rolled ${last.res === 'planeswalk' ? 'Planeswalk' : last.res === 'chaos' ? 'Chaos' : 'a blank'}` : '';
+  const zoom = e => hover(e, { iid: c.iid, c, d });
+  return html`<div class="planebar">
+    <div class="pb-art" onMouseEnter=${zoom} onMouseLeave=${() => unhover()}><img src=${d.art || d.img} alt="" /></div>
+    <div class="pb-name"><b>${d.name}</b><i>${(d.type || '').replace(/^Plane — /, '')}</i>${counters.length ? html`<span class="pb-ctr">${counters.map(([k, v]) => `${v} ${k}`).join(' · ')}</span>` : ''}</div>
+    <div class="pb-text">${rest.length ? html`<div class="pb-static">${richText(rest.join('\n'))}</div>` : ''}${chaos.length ? html`<div class="pb-chaos"><span class="pb-sym" title="Chaos: when the planar die shows chaos">✺</span>${richText(chaos.join('\n').replace(/^Whenever chaos ensues, (.)/i, (m, x) => x.toUpperCase()))}</div>` : ''}</div>
+    <div class="pb-roll">
+      ${canRoll ? html`<button class="btn small pb-btn" disabled=${!afford} title=${afford ? 'Roll the planar die: ✺ chaos (1 in 6), planeswalk (1 in 6), otherwise blank' : `Not enough untapped mana to pay {${cost}}`} onClick=${() => afford && send({ t: 'planarRoll', ...(pay ? { pay } : {}) })}>🎲 Roll planar die <span class="pb-cost">${cost ? html`pay ${manaText(`{${cost}}`)}` : 'free'}</span></button>` : html`<span class="pb-hint">${st.players[st.turn.active]?.name} can roll the planar die in a main phase</span>`}
+      ${lastText ? html`<span class=${'pb-last ' + last.res} key=${last.seq}>${lastText}</span>` : ''}
+    </div>
+  </div>`;
+}
+
 function Seat({ st, i, me, compact }) {
   const p = st.players[i]; const z = st.z[i];
   const accent = DECK_ACCENT[p.deck] || '#888';
@@ -625,7 +651,7 @@ export function canPlayNow(st, p, c) {
   if (!c || st.phase !== 'play' || st.over || st.players[p]?.lost) return false;
   const d = def(c);
   const myMain = st.turn.active === p && ['main1', 'main2'].includes(st.turn.step) && !st.stack.length;
-  if (isType(d, 'Land')) return c.zone === 'hand' && myMain && st.players[p].landDrops < 1;
+  if (isType(d, 'Land')) return c.zone === 'hand' && myMain && st.players[p].landDrops < E.landLimit(st, p);
   const instantish = /Instant/.test(d.type || '') || (d.kw || []).includes('Flash');
   if (!instantish && !myMain) return false;
   try { return !!E.autoPay(st, p, E.spellCost(st, p, c), 0); } catch { return false; }

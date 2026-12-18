@@ -84,7 +84,8 @@ export function Preview({ st }) {
   const kws = c && c.zone === 'battlefield' ? [...E.kwOf(st, c)].filter(k => !(d.kw || []).map(x => x.toLowerCase()).includes(k) && !(creature && KW_NAME[k])) : [];
   const sg = sagaChapters(d);
   const vw = window.innerWidth, vh = window.innerHeight;
-  const W = Math.round(clamp(Math.min(vw * 0.26, (vh - 40) / 1.395), 220, 340)), H = Math.round(W * 1.395);
+  const planar = d.layout === 'planar';
+  const W = planar ? Math.round(clamp(Math.min(vw * 0.4, (vh - 40) * 1.395), 380, 620)) : Math.round(clamp(Math.min(vw * 0.26, (vh - 40) / 1.395), 220, 340)), H = planar ? Math.round(W / 1.395) : Math.round(W * 1.395);
   const r = preview.rect;
   let left, top;
   if (r) { const cx = r.left + r.width / 2, cy = r.top + r.height / 2; left = clamp(cx - W / 2, 8, vw - W - 8); top = clamp(cy - H / 2, 8, vh - H - 8); }
@@ -101,8 +102,8 @@ export function Preview({ st }) {
     c.ctrl !== c.owner && c.zone === 'battlefield' ? html`<div>Owned by ${st.players[c.owner]?.name}</div>` : '',
   ].filter(Boolean) : [];
   const infoRight = left + W + 230 < vw;
-  return html`<div class="zoom" style=${{ left: left + 'px', top: top + 'px', width: W + 'px' }}>
-    ${hidden ? html`<div class="cardback big" style=${{ height: H + 'px' }}><span>BT</span></div>` : d.img ? html`<img src=${d.img} alt=${d.name} />` : html`<div class="cardtext big" style=${{ minHeight: H + 'px' }}><b>${d.name}</b><i>${d.type}</i><p>${d.text}</p></div>`}
+  return html`<div class=${'zoom' + (planar ? ' plane' : '')} style=${{ left: left + 'px', top: top + 'px', width: W + 'px' }}>
+    ${hidden ? html`<div class="cardback big" style=${{ height: H + 'px' }}><span>BT</span></div>` : d.img ? (planar ? html`<div class="plane-rot" style=${{ width: W + 'px', height: H + 'px' }}><img src=${d.large || d.img} alt=${d.name} style=${{ width: H + 'px', height: W + 'px' }} /></div>` : html`<img src=${d.img} alt=${d.name} />`) : html`<div class="cardtext big" style=${{ minHeight: H + 'px' }}><b>${d.name}</b><i>${d.type}</i><p>${d.text}</p></div>`}
     ${info.length ? html`<div class=${'pv-info ' + (infoRight ? 'right' : 'left')}>${info}</div>` : ''}
   </div>`;
 }

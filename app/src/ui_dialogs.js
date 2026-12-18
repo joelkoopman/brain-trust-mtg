@@ -105,7 +105,7 @@ export function CastDialog({ iid, opts, sel: sel0 }) {
 export function playLand(c) {
   const s = st(); const p = me();
   const go = () => { send({ t: 'playLand', iid: c.iid }); blip('card'); };
-  if (s.players[p].landDrops >= 1) openDialog('confirm', { title: 'Extra land?', text: `You've already played ${s.players[p].landDrops} land this turn. Play another?`, ok: 'Play it', onOk: go });
+  if (s.players[p].landDrops >= E.landLimit(s, p)) openDialog('confirm', { title: 'Extra land?', text: `You've already played ${s.players[p].landDrops} land this turn. Play another?`, ok: 'Play it', onOk: go });
   else if (s.turn.active !== p) openDialog('confirm', { title: 'Not your turn', text: 'Lands are normally played on your own turn. Play it anyway?', ok: 'Play it', onOk: go });
   else go();
 }

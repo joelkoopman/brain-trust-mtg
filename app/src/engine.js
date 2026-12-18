@@ -83,6 +83,7 @@ export function kwOf(st, c) {
       } }
     if (d.name === 'Deathleaper, Terror Weapon' && c.enteredTurn === st.turn.n) k.add('double strike');
     if (st.auto && c.loseIndEot === st.turn.n) k.delete('indestructible');
+    if (st.planes) { const pn = planeName(st); if (pn === 'Gavony') k.add('vigilance'); else if (pn === 'Onakke Catacomb') k.add('deathtouch'); else if (pn === 'Sokenzan') k.add('haste'); }
     if (lostAbilities(st, c)) return new Set();
   }
   if (d.name === 'Cid, Freeflier Pilot' && st.turn.active === c.ctrl) k.add('flying');
@@ -127,6 +128,10 @@ export function pt(st, c) {
     if (st.auto && n === 'Icon of Ancestry' && e.chosenType && new RegExp('\\b' + e.chosenType + '\\b').test(d.type || '')) { p += 1; t += 1; }
   }
   if (st.auto && st.bf.some(a => def(C(st, a))?.name === 'The Flesh Is Weak') && !isArtifactNow(st, c)) { p -= 1; t -= 1; }
+  if (st.planes && c.zone === 'battlefield') { const pn = planeName(st);
+    if (pn === 'Krosa') { p += 2; t += 2; } else if (pn === 'Sokenzan') { p += 1; t += 1; }
+    else if (pn === 'Megaflora Jungle' && mvOf(c) <= 2) { p += 2; t += 2; }
+    else if (pn === 'The Zephyr Maze') p += kwOf(st, c).has('flying') ? 2 : -2; }
   return [p, t];
 }
 function colorsAmong(st, pl) { const s = new Set(); for (const a of st.bf) { const e = C(st, a); if (e.ctrl === pl) (def(e).colors || []).forEach(x => s.add(x)); } return s.size; }
@@ -189,6 +194,7 @@ function leaveBattlefield(st, c, to) {
   const hadAny = Object.keys(had).length > 0;
   const subj = { subject: c.iid, counters: had, zc: (c.zc || 0) + 1, wasCreature: isCreature(st, c), token: !!c.token, name: d.name, ...(st.auto && isCreature(st, c) ? { power: pt(st, c)[0], type: d.type } : {}) };
   if (st.auto && c.luciusReturn) { const lu = C(st, c.luciusReturn); if (lu && lu.zone === 'exile') pushTrigger(st, lu, 'Return Lucius the Eternal from exile to the battlefield under its owner\'s control.', `${shortName(cname(st, c.iid))} left the battlefield`, { sc: { card: 'Lucius the Eternal', key: 'return' }, data: { lucius: lu.iid }, ctrl: lu.owner }); c.luciusReturn = null; }
+  if (st.auto && st.planes && isCreature(st, c)) planeTrig(st, 'creatureLeaves', `${shortName(cname(st, c.iid))} left the battlefield`, c.ctrl, { ...subj, ctrl: c.ctrl });
   if (st.auto && (to === 'graveyard' || to === 'exile') && isArtifactNow(st, c)) fireAll(st, 'artifactLeaves', () => true, `${shortName(cname(st, c.iid))} ${to === 'exile' ? 'was exiled' : 'went to a graveyard'}`, { ...subj, ctrl: c.ctrl });
   if (st.auto && to === 'graveyard' && isCreature(st, c)) { const dt = st.deaths && st.deaths.n === st.turn.n ? st.deaths.k : 0; st.deaths = { n: st.turn.n, k: dt + 1 }; }
   if (st.auto && to === 'graveyard' && isCreature(st, c) && c.cryptek && c.cryptek.turn === st.turn.n) pushTrigger(st, c, 'When that creature dies this turn, return it to the battlefield tapped under your control.', 'Cryptek', { sc: { card: 'Cryptek', key: 'delayed' }, data: { ...subj, ctrl: c.cryptek.ctrl }, ctrl: c.cryptek.ctrl });
@@ -267,6 +273,8 @@ function enterBattlefield(st, c, opts) {
     if (c.isCmd && isCreature(st, c)) fireAll(st, 'cmdEntersOrAttacks', e => e.ctrl === c.ctrl, `${shortName(d.name)} entered`, { subject: c.iid });
     if (isCreature(st, c) && /Legendary/.test(d.type || '')) fireAll(st, 'legendaryEnters', e => e.ctrl === c.ctrl, `${shortName(d.name)} entered`, { subject: c.iid });
     if (isLand(c) && c.enteredFrom !== 'hand') fireAll(st, 'landNotFromHand', e => e.ctrl === c.ctrl, `${shortName(d.name)} entered`, { subject: c.iid });
+    if (st.planes && isCreature(st, c)) planeTrig(st, 'creatureEnters', `${shortName(d.name)} entered`, c.ctrl, { subject: c.iid, token: !!c.token });
+    if (st.planes && isLand(c)) planeTrig(st, 'landEnters', `${shortName(d.name)} entered`, c.ctrl, { subject: c.iid });
     if (isArtifactNow(st, c)) fireAll(st, 'artifactEnters', e => e.ctrl === c.ctrl, `${shortName(d.name)} entered`, { subject: c.iid, token: !!c.token, creature: isCreature(st, c), vehicle: /Vehicle/.test(d.type || '') });
     if (c.enteredFrom === 'graveyard' && isCreature(st, c)) fireAll(st, 'fromGyEnters', e => e.ctrl === c.ctrl, `${shortName(d.name)} entered from the graveyard`, { subject: c.iid });
   }
@@ -345,7 +353,7 @@ function fireAll(st, ev, filter, why, data) { for (const a of st.bf.slice()) { c
 
 // ---------------- setup ----------------
 function setup(st, a) {
-  st.players = a.seats.map((s, i) => ({ uid: s.uid, name: s.name, deck: s.deck, commander: s.commander, life: 40, poison: 0, cmdDmg: {}, lost: false, why: '', landDrops: 0, mull: 0, kept: false, pool: {}, monarch: false, emptyDraw: false, tax: {}, seat: i }));
+  st.players = a.seats.map((s, i) => ({ uid: s.uid, name: s.name, deck: s.deck, commander: s.commander, ...(s.bot ? { bot: true } : {}), life: 40, poison: 0, cmdDmg: {}, lost: false, why: '', landDrops: 0, mull: 0, kept: false, pool: {}, monarch: false, emptyDraw: false, tax: {}, seat: i }));
   st.z = {};
   st.players.forEach((p, i) => {
     st.z[i] = { library: [], hand: [], graveyard: [], exile: [], command: [] };
@@ -358,6 +366,11 @@ function setup(st, a) {
   });
   st.first = a.first % st.players.length;
   st.auto = !!a.auto; st.quick = !!(a.auto && a.quick);
+  if (a.planechase && (DB.planes || []).length) { // a shared planar deck, shuffled; the first plane flips when play begins
+    const ids = DB.planes.filter(n => DB.cards[n]).map(n => newCard(st, { name: n, owner: 0, ctrl: 0, zone: 'planar' }));
+    shuffleArr(ids, (a.seed ^ 0x5eed) >>> 0);
+    st.planes = { deck: ids, cur: null, rolls: { turn: 0, n: 0 }, last: null };
+  }
   st.players.forEach((p, i) => draw(st, i, 7, true));
   st.phase = 'mulligan';
   log(st, null, `Game set up. ${pname(st, st.first)} goes first. Everyone draws seven.`);
@@ -413,15 +426,18 @@ function enterStep(st, step) {
   const p = st.turn.active;
   st.players.forEach(pl => pl.pool = {});
   if (step === 'upkeep') {
+    if (st.planes) planeTrig(st, 'upkeep', 'upkeep', p);
     for (const a of st.bf.slice()) { const e = C(st, a); if (!e) continue; for (const tr of triggers(def(e))) if (tr.ev === 'upkeep' && (tr.whose === 'each' || (tr.whose === 'opp' ? e.ctrl !== p : e.ctrl === p))) pushTrigger(st, e, tr, 'upkeep', tr.whose === 'opp' ? { data: { player: p } } : {}); }
     if (st.auto) for (const i of st.z[p].exile.slice()) { const x = C(st, i); if (x && x.rebound) pushTrigger(st, x, `Rebound — you may cast ${shortName(def(x).name)} from exile without paying its mana cost.`, 'rebound', { sc: { card: '__generic', key: 'rebound' } }); }
   }
   if (step === 'draw') {
     const twoPlayerFirst = st.turn.n === 1 && st.players.length === 2;
     if (!twoPlayerFirst) draw(st, p, 1);
+    if (planeName(st) === 'Panopticon') { log(st, p, 'Panopticon: an additional card', { auto: true }); draw(st, p, 1); }
     for (const a of st.bf.slice()) { const e = C(st, a); if (!e || e.ctrl !== p) continue; for (const tr of triggers(def(e))) if (tr.ev === 'drawStep') pushTrigger(st, e, tr, 'draw step'); }
   }
   if (step === 'main1' && st.auto) for (const gi of st.z[p].graveyard.slice()) { const gc = C(st, gi); if (gc && A.hasScript(def(gc).name, 'gyMain1')) pushTrigger(st, gc, 'At the beginning of your first main phase, you may discard two cards. If you do, return this card from your graveyard to your hand.', 'first main phase', { sc: { card: def(gc).name, key: 'gyMain1' } }); }
+  if (step === 'main1' && st.planes) planeTrig(st, 'main1', 'first main phase', p);
   if (step === 'main1') {
     // sagas: add lore counter after draw step
     for (const a of st.bf.slice()) { const e = C(st, a); if (!e || e.ctrl !== p) continue; const sg = sagaChapters(def(e)); if (sg) { e.counters.lore = (e.counters.lore || 0) + 1; pushTrigger(st, e, `Chapter ${roman(e.counters.lore)} — ${sg.ch[e.counters.lore] || ''}`, 'Saga', { ev: 'saga' + e.counters.lore }); } }
@@ -441,7 +457,7 @@ function enterStep(st, step) {
     for (const a of st.bf.slice()) { const e = C(st, a); if (e && e.sacEot) pushTrigger(st, e, 'Sacrifice this creature at the beginning of the next end step.', 'end step', st.auto ? { sc: { card: '__generic', key: 'sacEot' }, data: { subject: e.iid, zc: e.zc } } : {}); if (e && e.exileEot) pushTrigger(st, e, 'Exile this creature (unearth/blitz).', 'end step', st.auto ? { sc: { card: '__generic', key: 'exileEot' }, data: { subject: e.iid, zc: e.zc } } : undefined); }
   }
   if (step === 'cleanup') {
-    if (st.auto) { const hn = st.z[p].hand.length; const noMax = st.bf.some(a => { const e = C(st, a); return e && e.ctrl === p && /no maximum hand size/i.test(def(e).text || ''); }); if (hn > 7 && !noMax) { st.trigN = (st.trigN || 0) + 1; st.stack.push({ id: 't' + st.trigN, kind: 'trigger', iid: null, src: 'Hand size', ctrl: p, text: `Discard down to seven cards (${hn} in hand).`, why: 'cleanup', sc: { card: '__generic', key: 'handSize' } }); st.passes = {}; } }
+    if (st.auto) { const hn = st.z[p].hand.length; const noMax = !!st.noMaxHand?.[p] || st.bf.some(a => { const e = C(st, a); return e && e.ctrl === p && /no maximum hand size/i.test(def(e).text || ''); }); if (hn > 7 && !noMax) { st.trigN = (st.trigN || 0) + 1; st.stack.push({ id: 't' + st.trigN, kind: 'trigger', iid: null, src: 'Hand size', ctrl: p, text: `Discard down to seven cards (${hn} in hand).`, why: 'cleanup', sc: { card: '__generic', key: 'handSize' } }); st.passes = {}; } }
     if (st.auto) for (const a of st.bf) { const c = C(st, a); if (c && c.ctrlUntilEot) { const b = c.ctrlUntilEot.back; c.ctrlUntilEot = null; if (c.ctrl !== b) { c.ctrl = b; log(st, b, `${shortName(cname(st, c.iid))} returns to ${pname(st, b)}'s control`, { auto: true }); } } }
     for (const a of st.bf) { const c = C(st, a); c.damage = 0; c.dt = false; c.eot = []; c.eotBase = null; if (c.animated === 'eot') c.animated = false; if (st.auto && c.copyEot) { c.copyOf = c.origCopyOf || null; c.copyExcept = null; c.copyEot = null; c.origCopyOf = null; } }
   }
@@ -473,10 +489,41 @@ function nextStep(st) {
   if (s === 'attackers' && st.combat && !Object.keys(st.combat.attackers).length) { enterStep(st, 'endcombat'); return; }
   if (s === 'damage' && st.combat && st.combat.needsRegular) { combatDamage(st); return; }
   if (s === 'cleanup') { nextTurn(st); return; }
+  if (s === 'main2' && st.combatAfterMain2 === st.turn.n) { st.combatAfterMain2 = null; log(st, st.turn.active, 'Additional combat phase', { auto: true }); enterStep(st, 'combat'); return; }
   if (s === 'endcombat' && st.auto && st.extraCombats > 0) { st.extraCombats--; log(st, st.turn.active, 'Additional combat phase', { auto: true }); enterStep(st, 'combat'); return; }
   const i = STEPS.indexOf(s);
   enterStep(st, STEPS[i + 1] || 'cleanup');
 }
+
+// ---------------- Planechase ----------------
+// The face-up plane is a pseudo-card (zone 'plane'). Its abilities belong to the active player (the planar controller);
+// chaos abilities belong to whoever rolled. Its scripts live in scripts.js under the plane's name.
+export function plane(st) { return st.planes && st.planes.cur ? C(st, st.planes.cur) : null; }
+export function planeName(st) { const c = plane(st); return c ? def(c).name : null; }
+function planeLine(d, key) {
+  const ls = (d.text || '').split('\n');
+  if (key === 'chaos') return ls.find(l => /chaos ensues/i.test(l)) || 'Chaos ensues.';
+  return ls.find(l => !/chaos ensues/i.test(l)) || d.text || '';
+}
+export function planeTrig(st, key, why, ctrl, data) {
+  const c = plane(st); if (!c) return; const d = def(c);
+  const scripted = st.auto && A.hasScript(d.name, key);
+  if (!scripted && key !== 'chaos') return;
+  c.ctrl = ctrl;
+  pushTrigger(st, c, planeLine(d, key), why, scripted ? { sc: { card: d.name, key }, ctrl, data } : { ctrl, data });
+}
+export function planeswalk(st, why) {
+  const P = st.planes; if (!P || !P.deck.length) return;
+  const p = st.turn.active;
+  const old = plane(st);
+  if (old) { planeTrig(st, 'away', `planeswalking away from ${def(old).name}`, p); old.zone = 'planar'; old.counters = {}; P.deck.push(old.iid); }
+  const next = P.deck.shift(); P.cur = next; const c = C(st, next); c.zone = 'plane'; c.counters = {}; c.ctrl = p;
+  log(st, p, `${old ? 'Planeswalk' : 'The first plane'}: ${def(c).name}${why && old ? ` (${why})` : ''}`, { big: true, card: def(c).name });
+  planeTrig(st, 'to', `planeswalked to ${def(c).name}`, p);
+}
+export function landLimit(st, p) { return planeName(st) === 'Naya' ? Infinity : 1; }
+export function planarRollCost(st) { const R = st.planes?.rolls; return R && R.turn === st.turn.n ? R.n : 0; }
+export function canRollPlanar(st, p) { return !!st.planes && st.phase === 'play' && !st.over && st.turn.active === p && ['main1', 'main2'].includes(st.turn.step) && !st.stack.length && !A.currentDecision(st); }
 
 // ---------------- combat ----------------
 export function setMonarch(st, p) {
@@ -495,7 +542,7 @@ function declareAttackers(st, a) {
     const c = C(st, iid); if (!c || c.zone !== 'battlefield') continue;
     if (st.auto && st.bf.some(x => { const e = C(st, x); return e && e.attachedTo === iid && /can't attack or block/.test(def(e).text || ''); })) { log(st, a.p, `${shortName(cname(st, iid))} can't attack`, { auto: true }); continue; }
     if (st.auto && c.counters?.vow && c.vowFrom === +def_) { log(st, a.p, `${shortName(cname(st, iid))} can't attack ${pname(st, +def_)} (vow counter)`, { auto: true }); continue; }
-    atk[iid] = def_; c.attacking = def_;
+    atk[iid] = def_; c.attacking = def_; c.attackedTurn = st.turn.n;
     if (!kwOf(st, c).has('vigilance')) c.tapped = true;
   }
   st.combat.attackers = atk; st.combat.declared = true;
@@ -598,6 +645,7 @@ function combatDamage(st) {
   for (const [ctrl, hits] of Object.entries(playerHits)) {
     for (const [S, p, n] of hits) {
       fireCard(st, S, 'combatDamagePlayer', `hit ${pname(st, p)} for ${n}`, { player: p, n });
+      if (st.auto && st.planes) planeTrig(st, 'combatHit', `${shortName(cname(st, S.iid))} hit ${pname(st, p)}`, +ctrl, { subject: S.iid, player: p, n });
       for (const b of st.bf) { const e = C(st, b); if (e.attachedTo === S.iid) for (const tr of triggers(def(e))) if (tr.ev === 'equippedCombatDamage') pushTrigger(st, e, tr, `${shortName(cname(st, S.iid))} hit ${pname(st, p)}`, { data: { subject: S.iid, player: p, n } }); }
       if (st.auto) for (const g of S.eot || []) if (g.grant) pushTrigger(st, S, g.text, `${shortName(cname(st, S.iid))} hit ${pname(st, p)}`, { ev: 'granted', sc: g.grant, data: { player: p, n } });
     }
@@ -798,6 +846,7 @@ export function castSpell(st, a) {
     }
     if (!creature && st.mogCopy && st.mogCopy[a.p] === st.turn.n) { const mog = { iid: 'mog', ctrl: a.p, owner: a.p, name: 'Summon: Good King Mog XII' }; pushTrigger(st, C(st, st.mogCopySrc?.[a.p]) || mog, 'Create a token that\'s a copy of a non-Saga token you control.', why, { sc: { card: 'Summon: Good King Mog XII', key: 'mogCopy' }, ctrl: a.p }); }
     if (from === 'exile') fireAll(st, 'fromExile', e => e.ctrl === a.p, why);
+    if (st.planes) planeTrig(st, 'anyCast', why, a.p, { spell: spItem.id, caster: a.p });
     const mvx = mv + (a.x && /\{X\}/.test(d.cost || '') ? a.x : 0);
     let casc = /^Cascade\b/m.test(d.text || '') || (d.kw || []).includes('Cascade') ? 1 : 0;
     if (from === 'hand' && st.turn.active === a.p && st.bf.some(b => { const e = C(st, b); return e && e.ctrl === a.p && def(e).name === 'Abaddon the Despoiler'; })) { const lost = alive(st).filter(o => o !== a.p).reduce((t, o) => t + (st.lifeLost?.[o] || 0), 0); if (mvx <= lost) { casc++; log(st, a.p, `Mark of Chaos Ascendant: ${shortName(label)} has cascade (opponents lost ${lost} life this turn)`, { auto: true }); } }
@@ -819,6 +868,8 @@ export function castSpell(st, a) {
 
 // ---------------- reducer ----------------
 export function apply(st, a) {
+  // a computer move computed against an older state is dropped (another client already moved, or a person acted first)
+  if (a.after != null && a.after !== st.seq) { st.seq++; return; }
   st.seq++;
   st.actSeed = (a.seed != null ? a.seed : Math.imul(st.seq, 2654435761)) >>> 0; st.randN = 0;
   const p = a.p;
@@ -836,7 +887,7 @@ export function apply(st, a) {
         const pl = st.players[p]; if (pl.kept) break;
         for (const iid of a.bottom || []) { const z = st.z[p]; z.hand.splice(z.hand.indexOf(iid), 1); C(st, iid).zone = 'library'; z.library.unshift(iid); }
         pl.kept = true; log(st, p, `${pl.name} keeps ${7 - (a.bottom || []).length}${pl.mull ? ` after ${pl.mull} mulligan${pl.mull > 1 ? 's' : ''}` : ''}`);
-        if (allKept(st)) { st.phase = 'play'; beginTurn(st, st.first); }
+        if (allKept(st)) { st.phase = 'play'; beginTurn(st, st.first); if (st.planes && !st.planes.cur) planeswalk(st, 'the game begins'); }
         break;
       }
       case 'next': if (st.stack.length) break; nextStep(st); break;
@@ -1016,6 +1067,18 @@ export function apply(st, a) {
       case 'markAttack': { const c = C(st, a.iid); if (c && st.combat) { st.combat.attackers[a.iid] = a.d; c.attacking = a.d; log(st, p, `${shortName(cname(st, a.iid))} is attacking ${pname(st, a.d)}`); } break; }
       case 'reorderBlockers': if (st.combat) st.combat.blockOrder[a.attacker] = a.order; break;
       case 'monarch': setMonarch(st, a.target); log(st, p, `${pname(st, a.target)} becomes the monarch`); break;
+      case 'planarRoll': {
+        if (!canRollPlanar(st, p)) break;
+        const R = st.planes.rolls; if (R.turn !== st.turn.n) { R.turn = st.turn.n; R.n = 0; }
+        const cost = R.n; if (cost > 0) { if (!a.pay) break; payMana(st, p, a.pay); }
+        R.n++;
+        const r = Math.floor(rng(a.seed ?? st.actSeed)() * 6); const res = r === 0 ? 'planeswalk' : r === 1 ? 'chaos' : 'blank';
+        st.planes.last = { by: p, res, seq: st.seq, cost, turn: st.turn.n };
+        log(st, p, `${pname(st, p)} rolls the planar die${cost ? ` (pays {${cost}})` : ''}: ${res === 'planeswalk' ? 'Planeswalk!' : res === 'chaos' ? 'Chaos!' : 'blank'}`, { big: res !== 'blank' });
+        if (res === 'chaos') planeTrig(st, 'chaos', 'chaos ensues', p);
+        if (res === 'planeswalk') planeswalk(st, `${pname(st, p)} rolled the planeswalker symbol`);
+        break;
+      }
       case 'roll': log(st, p, a.sides === 2 ? `${pname(st, p)} flips a coin: ${rng(a.seed)() < .5 ? 'heads' : 'tails'}` : `${pname(st, p)} rolls a d${a.sides}: ${1 + Math.floor(rng(a.seed)() * a.sides)}`, { big: true }); break;
       case 'concede': if (!st.players[p].lost) { playerLoses(st, p, 'conceded'); } break;
       case 'declareWinner': if (!st.over) endGame(st, a.winner, a.winner == null ? 'game called' : 'declared winner'); break;
@@ -1142,6 +1205,7 @@ export function spellCost(st, p, c, opts = {}) {
   const mine = st.bf.map(a => C(st, a)).filter(e => e.ctrl === p).map(e => def(e).name);
   const tl = d.type || '';
   if (mine.includes('Cid, Freeflier Pilot') && /Equipment|Vehicle/.test(tl)) extra -= 1;
+  if (st.planes) { const pn = planeName(st); const cols = d.colors || []; if (pn === 'Feeding Grounds') extra -= (cols.includes('R') ? 1 : 0) + (cols.includes('G') ? 1 : 0); if (pn === 'Turri Island' && /Creature/.test(tl)) extra -= 2; }
   if (mine.includes('Lyse Hext') && !/Creature/.test(tl)) extra -= 1;
   if (mine.includes('Alisaie Leveilleur') && (st.spells[p]?.all || 0) === 1) extra -= 2;
   if (mine.includes('Emet-Selch of the Third Seat') && c.zone === 'graveyard') extra -= 2;
