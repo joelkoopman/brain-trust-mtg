@@ -24,7 +24,7 @@ export function castOptions(c) {
   if (/Blitz/.test(t) && (z === 'hand' || (z === 'graveyard' && /cast this card from your graveyard using its blitz/.test(t)))) opts.push({ key: 'blitz', label: 'Blitz (haste, sacrifice at end step, draw when it dies)', alt: 'blitz' });
   if (/Foretell/.test(t) && z === 'exile' && c.exiledFaceDown) opts.unshift({ key: 'foretell', label: 'Cast foretold card', alt: 'foretell' });
   if (/Overload/.test(t)) opts.push({ key: 'overload', label: 'Overload', alt: 'overload' });
-  if (/^Miracle \{/m.test(t) && z === 'hand') opts.push({ key: 'miracle', label: 'Miracle (first card you drew this turn)', alt: 'miracle' });
+  if (/^Miracle \{/m.test(t) && z === 'hand' && (!st().auto || c.miracleDraw === st().turn.n)) opts.unshift({ key: 'miracle', label: 'Miracle (first card you drew this turn: reveal it and cast it for its miracle cost)', alt: 'miracle' });
   if (/Kicker/.test(t) && !/Multikicker/.test(t)) opts.push({ key: 'kicked', label: 'Cast kicked', kicker: (t.match(/Kicker (\{[^ ]+\})/) || [])[1] });
   return opts;
 }
@@ -57,17 +57,17 @@ export function CastDialog({ iid, opts, sel: sel0 }) {
   const pay = E.autoPay(sPay, p, cost, x, extra);
   const face = o.face != null && d.faces ? d.faces[o.face] : null;
   const tl = face ? face.type_line : d.type;
-  const instantish = /Instant/.test(tl || '') || /^Flash$/m.test(d.text || '') || (d.kw || []).includes('Flash');
+  const instantish = /Instant/.test(tl || '') || /^Flash$/m.test(d.text || '') || (d.kw || []).includes('Flash') || o.alt === 'miracle';
   const sorceryOk = s.turn.active === p && ['main1', 'main2'].includes(s.turn.step) && !s.stack.length;
   const warn = !instantish && !sorceryOk;
   const tprob = A.targetProblem(s, p, c, { face: o.face, alt: o.alt });
   const total = cost.generic + cost.W + cost.U + cost.B + cost.R + cost.G + cost.C + cost.X * x + extra;
   const doCast = (withPay) => {
     closeDialog();
-    if (used.length) send(helpKind === 'delve' ? { t: 'move', iids: used, to: 'exile', verb: 'exiles (delve)' } : { t: 'tap', iids: used, v: true });
+    const help = used.length ? (helpKind === 'delve' ? { t: 'move', iids: used, to: 'exile', verb: 'exiles (delve)' } : { t: 'tap', iids: used, v: true }) : null;
     const a = { t: 'cast', iid, x: cost.X ? x : undefined, face: o.face, alt: o.alt, pay: withPay ? pay : undefined, extraCounters: multikick && kicks ? { charge: kicks } : undefined, kicked: o.key === 'kicked' ? true : undefined, squad: squadM && kicks ? kicks : undefined };
     if (targets.length) a.target = targets[0].kind === 'card' ? targets[0].id : undefined, a.targets = targets;
-    send(a); blip('card');
+    send(help ? { t: 'batch', acts: [help, a] } : a); blip('card');
   };
   const chooseTargets = async () => {
     ui.set(u => ({ dialog: { ...u.dialog, hidden: true } }));
@@ -90,7 +90,7 @@ export function CastDialog({ iid, opts, sel: sel0 }) {
         ${helpKind ? html`<div class="helpers"><div class="note">${helpKind === 'delve' ? 'Delve: click graveyard cards to exile. Each pays {1}.' : helpKind === 'convoke' ? 'Convoke: click creatures to tap. Each pays {1} or one mana of its color.' : 'Improvise: click artifacts to tap. Each pays {1}.'}</div><div class="helper-list">${helperOpts.map(h => html`<button class=${'chip' + (used.includes(h) ? ' on' : '')} onMouseEnter=${e => hover(e, { iid: h, c: s.cards[h], d: def(s.cards[h]) })} onMouseLeave=${() => unhover()} onClick=${() => setHelpers(used.includes(h) ? used.filter(x => x !== h) : [...used, h])}>${shortName(def(s.cards[h]).name)}</button>`)}</div></div>` : ''}
         ${!helpKind && /Escalate|additional cost|As an additional cost/.test(d.text || '') && !(s.auto && A.cardIsScripted(d.name)) ? html`<div class="note">This card has extra or alternative costs (escalate, discard…). Handle those by hand, then cast without auto-pay if needed.</div>` : ''}
         <div class="paybox">${pay ? html`<div class="pay-ok">Will tap: ${pay.sources.map(sx => html`<span class="chip">${shortName(def(s.cards[sx.iid]).name)}<small>${sx.color}${sx.sacrifice ? ' · sac' : ''}${sx.pain ? ' · 1 dmg' : ''}</small></span>`)}${Object.values(pay.pool || {}).some(v => v) ? html`<span class="chip">mana pool</span>` : ''}${!pay.sources.length && !Object.values(pay.pool || {}).some(v => v) ? 'nothing (free)' : ''}</div>` : html`<div class="warn">Not enough untapped mana sources for this cost.</div>`}</div>
-        ${s.auto && A.cardIsScripted(d.name) ? html`<div class="note auto-note">Automatic: after you cast it, the site asks for any modes and targets, then does what the card says.</div>` : html`<div class="targets">${targets.length ? html`Targets: ${targets.map(t => html`<span class="chip">${tgtName(t)}</span>`)}` : ''}<button class="btn small" onClick=${chooseTargets}>${targets.length ? 'Change targets' : 'Choose targets (optional)'}</button></div>`}
+        ${s.auto && A.castIsScripted(d.name, d) ? html`<div class="note auto-note">Automatic: after you cast it, the site asks for any modes and targets, then does what the card says.</div>` : html`<div class="targets">${targets.length ? html`Targets: ${targets.map(t => html`<span class="chip">${tgtName(t)}</span>`)}` : ''}<button class="btn small" onClick=${chooseTargets}>${targets.length ? 'Change targets' : 'Choose targets (optional)'}</button></div>`}
         <div class="oracle">${richText(face ? face.oracle_text : d.text)}</div>
       </div>
     </div>
@@ -114,16 +114,17 @@ export function playLand(c) {
 export async function activate(c, ab, opts = {}) {
   const s = st(); const p = me(); const d = def(c);
   if (ab.mana) return tapForMana(c);
-  if (!opts.force && !ab.keyword) { const tprob = A.targetProblem(s, p, c, { actText: ab.text }); if (tprob) return openDialog('confirm', { title: 'Activate ' + shortName(d.name), text: tprob, ok: 'Activate anyway', onOk: () => activate(c, ab, { force: true }) }); }
+  if (!opts.force && !ab.keyword) { const tprob = A.targetProblem(s, p, c, { actText: ab.text, via: ab.via }); if (tprob) return openDialog('confirm', { title: 'Activate ' + shortName(d.name), text: tprob, ok: 'Activate anyway', onOk: () => activate(c, ab, { force: true }) }); }
   const costStr = ab.cost || '';
   const manaPart = (costStr.match(/\{[^T}][^}]*\}/g) || []).filter(x => x !== '{T}' && x !== '{Q}').join('');
   const pc = parseCost(manaPart);
-  const sacSelf = /Sacrifice (this|it|~|[A-Z])/.test(costStr) && (new RegExp('Sacrifice (this|' + escRe(shortName(d.name)) + '|' + escRe(d.name) + ')').test(costStr));
+  const selfNames = [d.name, shortName(d.name), ...(ab.via ? [ab.via, shortName(ab.via)] : [])].map(escRe).join('|');
+  const sacSelf = /Sacrifice (this|it|~|[A-Z])/.test(costStr) && (new RegExp('Sacrifice (this|' + selfNames + ')').test(costStr));
   const exileSelf = /Exile (this|it)/.test(costStr);
   const removeCtr = (costStr.match(/Remove (?:a|an|one) ([+\-\w\/]+) counter from (?:this|it|[A-Z])/) || [])[1];
   const life = +((costStr.match(/Pay (\d+) life/) || [])[1] || 0);
-  let extraNote = !(s.auto && A.actIsScripted(d.name, ab.text)) && /Discard|Exile .* from your graveyard|Tap an untapped|Return an unblocked|Mill a card|Sacrifice a/.test(costStr) ? 'Handle the non-mana part of the cost by hand.' : '';
-  const base = { t: 'activate', iid: c.iid, text: ab.text, tap: /\{T\}/.test(costStr), sacrifice: sacSelf, removeCounter: removeCtr };
+  let extraNote = !(s.auto && A.actIsScripted(ab.via || d.name, ab.text)) && /Discard|Exile .* from your graveyard|Tap an untapped|Return an unblocked|Mill a card|Sacrifice a/.test(costStr) ? 'Handle the non-mana part of the cost by hand.' : '';
+  const base = { t: 'activate', iid: c.iid, text: ab.text, tap: /\{T\}/.test(costStr), sacrifice: sacSelf, removeCounter: removeCtr, ...(ab.via ? { via: ab.via } : {}) };
   if (ab.keyword === 'Equip') {
     const legendOnly = /^Equip legendary/.test(ab.text || '');
     const r = await pick({ prompt: `Equip ${shortName(d.name)} to which ${legendOnly ? 'legendary ' : ''}creature?`, filter: (k, id) => k === 'card' && s.cards[id]?.zone === 'battlefield' && E.isCreature(s, s.cards[id]) && s.cards[id].ctrl === p && (!legendOnly || /Legendary/.test(def(s.cards[id]).type || '')) });
@@ -138,7 +139,7 @@ export async function activate(c, ab, opts = {}) {
   }
   if (['Ninjutsu', 'Unearth', 'Flashback', 'Foretell'].includes(ab.keyword) || /cycling$/i.test(ab.keyword || '')) return keywordAbility(c, ab.keyword, ab.cost);
   const pay = manaPart ? E.autoPay(s, p, pc, pc.X ? 0 : 0) : { sources: [], pool: {} };
-  const go = (withPay) => { send({ ...base, pay: withPay && pay ? { ...pay, life } : (life ? { life } : undefined) }); if (exileSelf) send({ t: 'move', iids: [c.iid], to: 'exile', verb: 'exiles' }); };
+  const go = (withPay) => { const act = { ...base, pay: withPay && pay ? { ...pay, life } : (life ? { life } : undefined) }; send(exileSelf ? { t: 'batch', acts: [act, { t: 'move', iids: [c.iid], to: 'exile', verb: 'exiles' }] } : act); };
   if (!pay || pc.X || extraNote) {
     openDialog('confirm', { title: 'Activate ' + shortName(d.name), text: html`<div><div class="oracle">${richText(ab.text)}</div>${!pay ? html`<div class="warn">Not enough untapped mana for ${manaText(manaPart)}.</div>` : ''}${pc.X ? html`<div class="note">X costs: tap the extra sources by hand.</div>` : ''}${extraNote ? html`<div class="note">${extraNote}</div>` : ''}</div>`, ok: pay ? 'Pay & activate' : 'Activate anyway', onOk: () => go(!!pay) });
   } else go(true);
@@ -147,7 +148,7 @@ const escRe = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 export function tapForMana(c) {
   const s = st(); const p = me(); const d = def(c);
-  const abs = manaAbilities(d, c).filter(a => a.tap);
+  const abs = E.manaAbilitiesOf(s, c).filter(a => a.tap);
   const cmdCi = DB.cards[s.players[p].commander]?.ci || [];
   const opts = [];
   abs.forEach(ab => { const cols = ab.identity ? cmdCi : ab.colors.length ? ab.colors : ['C']; cols.forEach(col => opts.push({ col, ab })); });
@@ -157,34 +158,35 @@ export function tapForMana(c) {
   openDialog('choice', { title: 'Tap ' + shortName(d.name) + ' for…', choices: uniq.map(o => ({ label: html`${manaText('{' + o.col + '}')}${o.ab.amount > 1 ? ' ×' + o.ab.amount : ''}${o.ab.pain && o.col !== 'C' ? ' (1 damage to you)' : ''}`, onClick: () => fire(o) })) });
 }
 
+// Pay a keyword ability's mana cost automatically. When it can't be paid (or it's the wrong time), ask first instead of doing it for free.
+function payThen(cost, what, go, { sorcery = false } = {}) {
+  const s = st(); const p = me();
+  let pay = null; try { pay = E.autoPay(s, p, parseCost(cost), 0); } catch { pay = null; }
+  const probs = [];
+  if (!pay) probs.push(html`<span>You don't have the untapped mana to pay ${manaText(cost)}. If you go ahead nothing gets tapped, so tap mana by hand.</span>`);
+  if (sorcery && !(s.turn.active === p && ['main1', 'main2'].includes(s.turn.step) && !s.stack.length)) probs.push(html`<span>${what} is normally only done in your own main phase with nothing on the stack.</span>`);
+  if (!probs.length) return go(pay);
+  openDialog('confirm', { title: what + '?', text: html`<span>${probs.map((x, i) => html`${i ? ' ' : ''}${x}`)}</span>`, ok: what + ' anyway', onOk: () => go(pay || undefined) });
+}
 export async function keywordAbility(c, kw, cost) {
   const s = st(); const p = me(); const d = def(c);
   if (kw === 'Ninjutsu') {
     const r = await pick({ prompt: 'Return which unblocked attacker to hand?', filter: (k, id) => k === 'card' && s.cards[id]?.attacking != null && s.cards[id].ctrl === p });
     if (!r?.length) return;
-    const def_ = s.cards[r[0].id].attacking;
-    const pay = E.autoPay(s, p, parseCost(cost), 0);
-    send({ t: 'move', iids: [r[0].id], to: 'hand', verb: 'returns an unblocked attacker (ninjutsu)', pay: pay || undefined });
-    send({ t: 'move', iids: [c.iid], to: 'battlefield', tapped: true, attacking: def_ });
+    const def_ = st().cards[r[0].id].attacking;
+    payThen(cost, 'Ninjutsu', pay => send({ t: 'batch', acts: [{ t: 'move', iids: [r[0].id], to: 'hand', verb: 'returns an unblocked attacker (ninjutsu)', pay }, { t: 'move', iids: [c.iid], to: 'battlefield', tapped: true, attacking: def_ }] }));
     return;
   }
-  if (kw === 'Unearth') {
-    const pay = E.autoPay(s, p, parseCost(cost), 0);
-    send({ t: 'move', iids: [c.iid], to: 'battlefield', unearth: true, pay: pay || undefined, verb: 'unearths' });
-    return;
-  }
+  if (kw === 'Unearth') { payThen(cost, 'Unearth', pay => send({ t: 'move', iids: [c.iid], to: 'battlefield', unearth: true, pay, verb: 'unearths' }), { sorcery: true }); return; }
   if (/cycling$/i.test(kw)) {
-    const pay = E.autoPay(s, p, parseCost(cost), 0);
-    await send({ t: 'move', iids: [c.iid], to: 'graveyard', verb: 'cycles', pay: pay || undefined });
-    if (kw === 'Cycling') { await send({ t: 'draw', target: p, n: 1 }); return; }
-    openSearch(p, kw === 'Basic landcycling' ? 'Basic' : kw === 'Landcycling' ? 'Land' : kw.replace(/cycling$/, ''));
+    payThen(cost, kw, pay => {
+      const cyc = { t: 'move', iids: [c.iid], to: 'graveyard', verb: 'cycles', pay };
+      if (kw === 'Cycling') return send({ t: 'batch', acts: [cyc, { t: 'draw', target: p, n: 1 }] });
+      send(cyc); openSearch(p, kw === 'Basic landcycling' ? 'Basic' : kw === 'Landcycling' ? 'Land' : kw.replace(/cycling$/, ''));
+    });
     return;
   }
-  if (kw === 'Foretell') {
-    const pay = E.autoPay(s, p, parseCost('{2}'), 0);
-    send({ t: 'move', iids: [c.iid], to: 'exile', faceDown: true, verb: 'foretells', pay: pay || undefined });
-    return;
-  }
+  if (kw === 'Foretell') { payThen('{2}', 'Foretell', pay => send({ t: 'move', iids: [c.iid], to: 'exile', faceDown: true, verb: 'foretells', pay })); return; }
 }
 
 // ================= library =================
@@ -354,12 +356,18 @@ export function LifeDialog({ target }) {
 
 export function RewindDialog() {
   const g = G; const st = g.state;
-  const start = Math.max(1, g.turnStartIndex() + 1);
-  const rows = g.actions.slice(start).map((a, k) => ({ idx: start + k, a, d: g.describe(a), who: st.players[a.p]?.name }));
-  return html`<${Modal} title=${'Rewind — turn ' + st.turn.n} onClose=${closeDialog} wide>
-    <p class="hint">Everything that happened this turn, oldest first. Rewinding removes that action and everything after it, for everyone.</p>
-    <div class="rewind">${rows.length ? rows.map(r => html`<div class="rw-row"><span class="rw-n">${r.idx - start + 1}</span><span class="rw-who">${r.who || ''}</span><span class="rw-d">${r.d}</span><button class="btn small" onClick=${() => { closeDialog(); g.rewindTo(r.idx); }}>Rewind to before this</button></div>`) : html`<p class="hint">Nothing has happened yet this turn.</p>`}</div>
-    <div class="actions">${rows.length ? html`<button class="btn danger" onClick=${() => { closeDialog(); g.rewindTo(start); }}>Rewind the whole turn</button>` : ''}<button class="btn" onClick=${closeDialog}>Close</button></div>
+  const [back, setBack] = useState(0);
+  const starts = st.log.filter(l => l.turnStart).map(l => ({ s: l.s, n: l.turn ?? null, msg: l.msg }));
+  const k = starts.length - 1 - back; const cur = starts[k];
+  const start = cur ? Math.max(1, cur.s) : 1; const end = back === 0 || !starts[k + 1] ? g.actions.length : starts[k + 1].s;
+  const rows = g.actions.slice(start, end).map((a, i) => ({ idx: start + i, a, d: g.describe(a), who: st.players[a.p]?.name }));
+  const turnNo = st.turn.n - back;
+  const tabs = starts.slice(-6).map((_, i, arr) => arr.length - 1 - i).reverse();
+  return html`<${Modal} title=${'Rewind — turn ' + turnNo + (back ? ` (${back} turn${back > 1 ? 's' : ''} ago)` : '')} onClose=${closeDialog} wide>
+    ${starts.length > 1 ? html`<div class="seg rw-turns">${tabs.map(b => html`<button class=${b === back ? 'on' : ''} onClick=${() => setBack(b)}>${b === 0 ? 'This turn' : `Turn ${st.turn.n - b}`}</button>`)}</div>` : ''}
+    <p class="hint">${back ? 'Everything in that turn, oldest first. Rewinding removes that action and everything after it, including the turns since, for everyone.' : 'Everything that happened this turn, oldest first. Rewinding removes that action and everything after it, for everyone.'}</p>
+    <div class="rewind">${rows.length ? rows.map(r => html`<div class="rw-row"><span class="rw-n">${r.idx - start + 1}</span><span class="rw-who">${r.who || ''}</span><span class="rw-d">${r.d}</span><button class="btn small" onClick=${() => { closeDialog(); g.rewindTo(r.idx); }}>Rewind to before this</button></div>`) : html`<p class="hint">Nothing has happened ${back ? 'in that turn' : 'this turn'} yet.</p>`}</div>
+    <div class="actions">${rows.length ? html`<button class="btn danger" onClick=${() => { closeDialog(); g.rewindTo(start); }}>Rewind to the start of ${back ? 'turn ' + turnNo : 'this turn'}</button>` : ''}<button class="btn" onClick=${closeDialog}>Close</button></div>
   </${Modal}>`;
 }
 

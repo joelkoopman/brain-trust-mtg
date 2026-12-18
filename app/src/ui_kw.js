@@ -3,7 +3,7 @@
 import { h } from 'preact';
 import { useState, useEffect } from 'preact/hooks';
 import htm from 'htm';
-import { def, shortName, keywords, grantsFromAttachment } from './cards.js';
+import { def, shortName, keywords, grantsFromAttachment, printedUnblockable } from './cards.js';
 import * as E from './engine.js';
 const html = htm.bind(h);
 
@@ -27,20 +27,17 @@ function Glyph({ k, n }) {
   if (k === 'double strike') return html`<svg viewBox="0 0 16 16"><path d=${P.sword} /><path d=${P.sword} transform="matrix(-1 0 0 1 16 0)" /></svg>`;
   if (k === 'first strike') return html`<svg viewBox="0 0 16 16"><path d=${P.sword} /></svg>`;
   if (k === 'hexproof') return html`<svg viewBox="0 0 16 16"><path d=${P.shield} /></svg>`;
+  if (k === 'protection') return html`<svg viewBox="0 0 16 16"><path d=${P.shield} /><path d="M7 4.2h2v2.6h2.6v2H9v2.6H7V8.8H4.4v-2H7z" fill="#11151f" /></svg>`;
   if (k === 'ward') return html`<svg viewBox="0 0 16 16"><path d=${P.shield} /><text x="8" y="11.2" text-anchor="middle" font-size="8.5" font-weight="800" fill="#11151f" font-family="system-ui,sans-serif">${n || ''}</text></svg>`;
   return html`<svg viewBox="0 0 16 16"><path d=${P[k]} fill-rule="evenodd" /></svg>`;
 }
 
 // Display order: who can block what, then combat math, then protection.
-const ORDER = ['flying', 'reach', 'menace', 'unblockable', 'deathtouch', 'double strike', 'first strike', 'trample', 'lifelink', 'vigilance', 'shroud', 'hexproof', 'ward', 'indestructible'];
-export const KW_NAME = { flying: 'Flying', reach: 'Reach', menace: 'Menace', unblockable: "Can't be blocked", deathtouch: 'Deathtouch', 'double strike': 'Double strike', 'first strike': 'First strike', trample: 'Trample', lifelink: 'Lifelink', vigilance: 'Vigilance', shroud: 'Shroud', hexproof: 'Hexproof', ward: 'Ward', indestructible: 'Indestructible', sick: 'Summoning sick' };
+const ORDER = ['flying', 'reach', 'menace', 'unblockable', 'deathtouch', 'double strike', 'first strike', 'trample', 'lifelink', 'vigilance', 'shroud', 'hexproof', 'ward', 'protection', 'indestructible'];
+export const KW_NAME = { protection: 'Protection', flying: 'Flying', reach: 'Reach', menace: 'Menace', unblockable: "Can't be blocked", deathtouch: 'Deathtouch', 'double strike': 'Double strike', 'first strike': 'First strike', trample: 'Trample', lifelink: 'Lifelink', vigilance: 'Vigilance', shroud: 'Shroud', hexproof: 'Hexproof', ward: 'Ward', indestructible: 'Indestructible', sick: 'Summoning sick' };
 const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const WARD_RE = /(?:^|, )[Ww]ard \{(\d+)\}/m;
 
-function printedUnblockable(d) {
-  const names = [d.name, shortName(d.name)].filter(Boolean).map(esc).join('|');
-  return (d.text || '').split('\n').some(l => new RegExp(`^(?:This creature|${names}) can't be blocked\\.$`).test(l.trim()));
-}
 // Where a borrowed ability comes from, as best the table can tell (for the hover card).
 function sourceOf(st, c, k) {
   const word = k === 'unblockable' ? "can't be blocked" : k;
@@ -52,6 +49,13 @@ function sourceOf(st, c, k) {
   return '';
 }
 
+// A keyword the card's own text gives it some of the time (Cid has flying on your turn, Kefka is indestructible on your turn)
+// is its own, not borrowed. Lines that hand the keyword to other creatures don't count.
+function selfKw(d, k) {
+  if (k === 'protection' || k === 'sick') return false;
+  const re = new RegExp('\\b' + esc(k) + '\\b', 'i');
+  return (d.text || '').replace(/"[^"]*"/g, '').split('\n').some(l => re.test(l) && !/creatures you control|other creature|equipped creature|enchanted creature|target creature|creature tokens|each creature|all creatures/i.test(l));
+}
 // The icons a creature should show right now: [{ k, label, granted, n?, src? }]
 export function kwIcons(st, c, withSource = false) {
   if (!c || c.zone !== 'battlefield' || !E.isCreature(st, c)) return [];
@@ -65,8 +69,9 @@ export function kwIcons(st, c, withSource = false) {
     if (!now.has(k)) continue;
     if (k === 'first strike' && now.has('double strike')) continue;
     if (k === 'hexproof' && now.has('shroud')) continue;
-    const granted = !printed.has(k);
-    out.push({ k, label: KW_NAME[k] + (k === 'ward' ? ` {${wardN}}` : ''), granted, n: k === 'ward' ? wardN : undefined, src: granted && withSource ? sourceOf(st, c, k) : undefined });
+    const granted = !printed.has(k) && !selfKw(d, k);
+    const prot = k === 'protection' ? E.protectionOf(st, c) : null;
+    out.push({ k, label: prot ? `Protection from ${prot.label}` : KW_NAME[k] + (k === 'ward' ? ` {${wardN}}` : ''), granted: prot ? !!prot.all : granted, n: k === 'ward' ? wardN : undefined, src: granted && withSource ? sourceOf(st, c, k) : undefined });
   }
   return out;
 }
@@ -106,6 +111,7 @@ const MEANING = [
   ['hexproof', 'Hexproof', "Opponents' spells and abilities can't target it."],
   ['shroud', 'Shroud', "No spell or ability can target it, even its controller's."],
   ['ward', 'Ward {N}', "When an opponent targets it, their spell or ability is countered unless they pay {N}."],
+  ['protection', 'Protection', "Can't be blocked, targeted, damaged, enchanted or equipped by what it's protected from (hover the card to see what)."],
   ['indestructible', 'Indestructible', "Damage and \"destroy\" effects don't kill it."],
   ['sick', 'Summoning sick', "Came under your control this turn: can't attack or use {T} abilities yet."],
 ];

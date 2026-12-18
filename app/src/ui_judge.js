@@ -6,13 +6,14 @@ import * as E from './engine.js';
 import { net } from './net.js';
 
 const MODEL = 'claude-haiku-5-5';
-const SYSTEM = `You are the rules judge for a casual three-player Magic: The Gathering Commander game among friends, played on a private web table with the four Final Fantasy Commander precon decks. Players ask quick mechanics questions mid-game.
+const SYSTEM = `You are the rules judge for a casual Magic: The Gathering Commander game (two to four players, sometimes including computer-controlled seats) among friends, played on a private web table with eight Commander precon decks: four Final Fantasy and four Warhammer 40,000. Some games use Planechase; if so, the current plane is listed in the board state. Players ask quick mechanics questions mid-game.
 Give a clear ruling in plain language: lead with the answer, then a short why. Keep it to 2-6 sentences. Cite a Comprehensive Rules number only when it settles a dispute. If the answer depends on something the board state doesn't show, say exactly what it depends on. Use the card text provided (it is current Oracle text). Commander basics: 40 starting life, 21 combat damage from a single commander eliminates a player, commander tax is {2} per previous cast from the command zone, the first mulligan in multiplayer is free.`;
 
 export function boardSummary(st, question) {
   const L = [];
   const nm = c => def(c).name;
   L.push(`Turn ${st.turn.n}. Active player: ${st.players[st.turn.active]?.name}. Step: ${E.STEP_LABEL[st.turn.step] || st.turn.step}.`);
+  if (st.planes?.cur && st.cards[st.planes.cur]) { const pd = def(st.cards[st.planes.cur]); L.push(`Planechase is on. Current plane: ${pd.name} (${pd.type}): ${(pd.text || '').replace(/\n/g, ' ')}`); }
   if (st.stack.length) { L.push('Stack (top first):'); st.stack.slice().reverse().forEach(s => L.push(`- ${st.players[s.ctrl]?.name}'s ${s.kind}: ${s.label || s.src}${s.why ? ` (${s.why})` : ''}${s.x != null ? ` X=${s.x}` : ''}`)); }
   if (st.combat && Object.keys(st.combat.attackers).length) {
     L.push('Combat: ' + Object.entries(st.combat.attackers).map(([a, d]) => `${shortName(nm(st.cards[a]))} attacking ${st.players[d]?.name}`).join('; '));
@@ -77,7 +78,7 @@ export function JudgePanel({ g, st, me, onClose }) {
       ${!items.length ? html`<p class="hint">Ask a quick mechanics question, e.g. “Does Tidus’s counter move happen before blockers?” Claude sees the current board, the stack and the card text.</p>` : ''}
       ${items.map(it => html`<div class="jq">
         <div class="jq-q"><span class="dot" style=${{ background: SEAT_COLORS[it.seat] || '#999' }}></span><b>${it.by}:</b> ${it.q}</div>
-        <div class=${'jq-a ' + it.status}>${it.status === 'pending' ? html`<i>Claude is thinking…</i>` : (it.a || '').split('\n').filter(Boolean).map(p => html`<p>${p}</p>`)}</div>
+        <div class=${'jq-a ' + it.status}>${it.status === 'pending' && Date.now() - (it.ts || 0) > 90000 ? html`<i>No answer came back (the page that asked may have closed).</i> <button class="btn small" onClick=${() => { net.answerJudge(g.id, it.key, { status: 'error', a: 'No answer came back.' }); askClaude(g, it.q, me); }}>Ask again</button>` : it.status === 'pending' ? html`<i>Claude is thinking…</i>` : (it.a || '').split('\n').filter(Boolean).map(p => html`<p>${p}</p>`)}</div>
       </div>`)}
     </div>
     <div class="judge-in"><textarea rows="2" placeholder="Ask the judge…" value=${q} onInput=${e => setQ(e.target.value)} onKeyDown=${e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); ask(); } }}></textarea><button class="btn primary" disabled=${!q.trim()} onClick=${ask}>Ask</button></div>

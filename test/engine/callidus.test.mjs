@@ -1,0 +1,14 @@
+import { cards as CARDS, E, A, put, toHand, cast, resolveAll, check, report } from './harness.mjs';
+const { DB } = CARDS;
+const st = E.newState(); const actions = []; let n = 0; const act = a => { a.seed = a.seed ?? ((++n) * 7919 + 13); actions.push(a); E.apply(st, a); return st; };
+act({ t: 'setup', p: 0, seats: ['Forces of the Imperium', 'Tyranid Swarm'].map((d, i) => ({ uid: 'u' + i, name: ['Ann', 'Bob'][i], deck: d, commander: DB.decks[d].commander })), seed: 42, first: 0, auto: true, quick: true });
+[0, 1].forEach(i => act({ t: 'keep', p: i, bottom: [] })); const g = { st, act, actions }; resolveAll(g); act({ t: 'toStep', p: 0, step: 'main1' }); resolveAll(g);
+const bp = put(g, 1, 'Biophagus');
+const ca = cast(g, 0, 'Callidus Assassin');
+resolveAll(g, [[bp]]);
+const c = st.cards[ca];
+check('Callidus Assassin enters as a copy, tapped', c.zone === 'battlefield' && c.copyOf === 'Biophagus' && c.tapped, { zone: c.zone, copyOf: c.copyOf, tapped: c.tapped });
+const trig = st.stack.find(s => s.sc && s.sc.key === 'polyKill');
+resolveAll(g, [{ tg: [[{ kind: 'card', id: bp }]] }]);
+check('its destroy trigger is targeted and kills the same-named creature', st.cards[bp].zone === 'graveyard', st.cards[bp].zone);
+process.exit(report() ? 1 : 0);

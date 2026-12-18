@@ -111,11 +111,22 @@ export function manaAbilities(d, c) {
   return out;
 }
 
+const unblockCache = new Map();
+// "This creature can't be blocked." on its own line (also after an ability word, e.g. "Wraith Form — …")
+export function printedUnblockable(d) {
+  if (unblockCache.has(d.name)) return unblockCache.get(d.name);
+  const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const names = [d.name, shortName(d.name)].filter(Boolean).map(esc).join('|');
+  const re = new RegExp(`^(?:This creature|${names}) can't be blocked\\.$`);
+  const v = lines(d).some(l => re.test(l.replace(/^[A-Z][^—.]{0,40} — /, '').trim()));
+  unblockCache.set(d.name, v); return v;
+}
 export function keywords(d) {
   const k = new Set((d.kw || []).map(s => s.toLowerCase()));
   for (const l of lines(d)) {
     if (/^[A-Z][a-z]+(?: [a-z]+)?(?:, [a-z]+(?: [a-z]+)?)*$/.test(l)) l.split(', ').forEach(x => k.add(x.toLowerCase()));
   }
+  if (printedUnblockable(d)) k.add('unblockable');
   return k;
 }
 

@@ -22,6 +22,7 @@ function App() {
   useEffect(() => { const f = () => setR(route()); addEventListener('hashchange', f); return () => removeEventListener('hashchange', f); }, []);
   if (user === undefined) return html`<div class="loading">Loading…</div>`;
   if (!user) return html`<${SignIn} />`;
+  if (!user.allowed && user.checkFailed) return html`<div class="center-screen"><div class="card-box"><h1>${APP_NAME}</h1><p>Signed in as <b>${user.email}</b>, but the site couldn't reach the server to check the guest list.</p><p class="hint">Check your connection and reload the page.</p><button class="btn" onClick=${() => location.reload()}>Reload</button></div></div>`;
   if (!user.allowed) return html`<div class="center-screen"><div class="card-box"><h1>${APP_NAME}</h1><p>Signed in as <b>${user.email}</b>, but this account isn't on the guest list yet.</p><p class="hint">Ask Joel to add this email.</p><button class="btn" onClick=${() => net.signOut()}>Sign out</button></div></div>`;
   if (r.view === 'game') return html`<${GameRoute} id=${r.id} user=${user} />`;
   return html`<div class="shell"><${Header} user=${user} view=${r.view} />${r.view === 'records' ? html`<${Records} />` : r.view === 'admin' && user.admin ? html`<${Admin} />` : html`<${Lobby} user=${user} />`}</div>`;
@@ -90,7 +91,9 @@ function Seating({ g, meta, user }) {
   const mine = taken.filter(([, s]) => s.uid === user.uid);
   const addBot = (i) => { const deck = Object.keys(DB.decks)[(i + 4) % Object.keys(DB.decks).length]; const n = taken.filter(([, x]) => x.bot).length; net.setSeat(g.id, i, { bot: true, uid: 'bot-' + i, name: n ? `Computer ${n + 1}` : 'Computer', deck, commander: DB.decks[deck].commander }); };
   const sit = (i) => { const deck = Object.keys(DB.decks)[i % 4]; net.setSeat(g.id, i, { uid: user.uid, name: local ? ['Joel', 'Sam', 'Alex', 'Pat'][i] : user.name, deck, commander: DB.decks[deck].commander }); };
+  const [dealing, setDealing] = useState(false);
   const start = async () => {
+    if (dealing || g.state.players.length || g.actions.length) return; setDealing(true);
     const list = Object.keys(seats).sort().map(k => seats[k]).filter(Boolean);
     const first = rand32() % list.length;
     await g.send({ t: 'setup', p: 0, seats: list.map(s => ({ uid: s.uid, name: s.name, deck: s.deck, commander: s.commander, ...(s.bot ? { bot: true } : {}) })), seed: rand32(), first, auto: meta.auto !== false, quick: true, planechase: !!meta.planechase });
@@ -113,7 +116,7 @@ function Seating({ g, meta, user }) {
       </div>`; })}</div>
     <label class="auto-toggle"><input type="checkbox" checked=${meta.auto !== false} onChange=${e => net.setMeta(g.id, { auto: e.target.checked })} /> <span><b>Automate cards</b> — the site does what cards say and asks you for choices. Untick it to play everything by hand. Either way, anything can still be done or fixed by hand.</span></label>
     <label class="auto-toggle"><input type="checkbox" checked=${!!meta.planechase} onChange=${e => net.setMeta(g.id, { planechase: e.target.checked })} /> <span><b>Planechase</b> — play on a shared plane that changes the rules. On your turn you can roll the planar die in a main phase: the first roll each turn is free, then {1}, {2} and so on. A chaos roll triggers the plane's chaos ability, and a planeswalk roll moves everyone to the next plane.</span></label>
-    <div class="actions center"><button class="btn big primary" disabled=${taken.length < 2} onClick=${start}>Shuffle up & deal (${taken.length} players)</button></div>
+    <div class="actions center"><button class="btn big primary" disabled=${taken.length < 2 || dealing} onClick=${start}>${dealing ? 'Dealing…' : `Shuffle up & deal (${taken.length} players)`}</button></div>
     <p class="hint center">Turn order: whoever is picked at random goes first, then clockwise by seat.</p>
   </main>`;
 }
@@ -122,11 +125,18 @@ function Records() {
   const [recs, setRecs] = useState([]);
   useEffect(() => net.watchRecords(setRecs), []);
   const byPlayer = {}; const byDeck = {}; const byCmd = {};
+  // a player is their account (so a name change doesn't split their record); every computer seat counts as "Computer"
+  const nameOf = {}; const seenAt = {};
   for (const r of recs) for (const p of r.players || []) {
-    const k = p.name; byPlayer[k] = byPlayer[k] || { g: 0, w: 0 }; byPlayer[k].g++; if (r.winnerName === p.name && r.winnerUid === p.uid) byPlayer[k].w++;
+    const id = /^bot-/.test(p.uid || '') ? 'bot' : (p.uid || p.name); if (!(seenAt[id] > (r.ended || 0))) { seenAt[id] = r.ended || 0; nameOf[id] = id === 'bot' ? 'Computer' : p.name; }
+  }
+  const byId = {};
+  for (const r of recs) for (const p of r.players || []) {
+    const id = /^bot-/.test(p.uid || '') ? 'bot' : (p.uid || p.name); byId[id] = byId[id] || { g: 0, w: 0 }; byId[id].g++; if (r.winnerName === p.name && r.winnerUid === p.uid) byId[id].w++;
     byDeck[p.deck] = byDeck[p.deck] || { g: 0, w: 0 }; byDeck[p.deck].g++; if (r.winnerName === p.name && r.winnerUid === p.uid) byDeck[p.deck].w++;
     byCmd[p.commander] = byCmd[p.commander] || { g: 0, w: 0 }; byCmd[p.commander].g++; if (r.winnerName === p.name && r.winnerUid === p.uid) byCmd[p.commander].w++;
   }
+  for (const [id, v] of Object.entries(byId)) { const k = nameOf[id] || id; byPlayer[k] = byPlayer[k] ? { g: byPlayer[k].g + v.g, w: byPlayer[k].w + v.w } : v; }
   const T = (title, obj) => html`<div class="rec-tbl"><h3>${title}</h3><table><tr><th></th><th>Wins</th><th>Games</th><th>Win %</th></tr>${Object.entries(obj).sort((a, b) => b[1].w - a[1].w || b[1].g - a[1].g).map(([k, v]) => html`<tr><td>${k}</td><td class="num">${v.w}</td><td class="num">${v.g}</td><td class="num">${v.g ? Math.round(100 * v.w / v.g) : 0}%</td></tr>`)}</table></div>`;
   return html`<main class="records">
     <h2>Records</h2>

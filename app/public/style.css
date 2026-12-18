@@ -488,3 +488,16 @@ input.short { width: 62px; }
 .zoom.plane img { border-radius: 14px; }
 .plane-rot { position: relative; overflow: hidden; border-radius: 14px; box-shadow: 0 12px 40px rgba(0, 0, 0, .6); }
 .plane-rot img { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%) rotate(90deg); border-radius: 14px; }
+.hslot { position: relative; }
+.miracle-badge { position: absolute; top: -8px; left: 50%; transform: translateX(-50%); z-index: 3; font-size: 11px; font-weight: 700; padding: 1px 8px; border-radius: 99px; background: linear-gradient(90deg, #ffd27a, #ffefb0); color: #3a2a00; box-shadow: 0 0 12px rgba(255, 210, 122, .7); pointer-events: none; white-space: nowrap; }
+.log-q { margin-left: auto; margin-right: 8px; font-size: 11px; opacity: .7; display: flex; align-items: center; gap: 4px; cursor: pointer; }
+.log-more { display: block; margin: 4px auto 8px; }
+.ll.quiet { opacity: .55; font-size: 11px; }
+.rw-turns { margin-bottom: 8px; flex-wrap: wrap; }
+/* phase bar: never let step labels squeeze into each other */
+.pg-steps .step { white-space: nowrap; flex-shrink: 0; }
+.step .ss { display: none; }
+@media (max-width: 1400px) { .step .sl { display: none; } .step .ss { display: inline; } .pg-steps .step { padding: 2px 4px; font-size: 11px; } .pg { padding: 2px 3px; } }
+/* distribute: keep every stepper on one line however the card names wrap */
+.dp-dist { align-items: stretch; } .dp-drow { justify-content: space-between; width: 104px; } .dp-drow .stepper { margin-top: auto; }
+.toast { font-size: 19px; max-width: min(70vw, 720px); text-align: center; background: rgba(10, 16, 30, .88); border: 1px solid var(--line2); border-radius: 12px; padding: 10px 20px; }

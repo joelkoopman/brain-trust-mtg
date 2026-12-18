@@ -2,7 +2,7 @@
 import { h } from 'preact';
 import { useState, useEffect, useRef } from 'preact/hooks';
 import htm from 'htm';
-import { ui, useStore } from './store.js';
+import { ui, useStore, useSel } from './store.js';
 import { def, DB, isType, shortName, parseCost, activatedAbilities, manaAbilities, sagaChapters } from './cards.js';
 import * as E from './engine.js';
 import { KwStrip, KwLegend, kwIcons, KW_NAME } from './ui_kw.js';
@@ -43,7 +43,7 @@ export function Card({ st, c, size = 'm', onClick, onContext, group, extraClass 
   const changed = creature && (p !== basePT[0] || t !== basePT[1]);
   const counters = Object.entries(c.counters || {}).filter(([, v]) => v > 0);
   const kwi = creature && !c.faceDown ? kwIcons(st, c) : [];
-  const pings = useStore(ui).pings;
+  const pings = useSel(ui, s => s.pings);
   const pinged = Object.values(pings || {}).some(x => x.iid === c.iid && Date.now() - x.ts < 6000);
   const cls = ['card', 'sz-' + size, c.tapped && 'tapped', onBf && c.attacking != null && 'attacking', onBf && c.blocking && 'blocking', creature && c.sick && !E.kwOf(st, c).has('haste') && st.turn.active === c.ctrl && 'sick', pinged && 'pinged', c.token && 'token', kwi.length && 'has-kws', extraClass].filter(Boolean).join(' ');
   const enter = e => hover(e, { iid: c.iid, d, c });

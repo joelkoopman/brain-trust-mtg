@@ -1,5 +1,5 @@
 // Shared UI store + game controller (turns the action log into state, sends actions, handles walk-backs).
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useState, useRef } from 'preact/hooks';
 import { net } from './net.js';
 import * as E from './engine.js';
 import { def } from './cards.js';
@@ -16,6 +16,14 @@ export function createStore(init) {
 }
 export const ui = createStore({ menu: null, dialog: null, preview: null, pick: null, toast: null, attack: {}, block: {}, pendingBlocker: null, logOpen: true, sound: localStorage.getItem('bt-sound') !== '0', hotseat: 0, pings: {}, stackCenter: localStorage.getItem('bt-stack-center') !== '0', dragging: null, dropOver: null });
 export function useStore(store) { const [s, set] = useState(store.get()); useEffect(() => store.sub(set), [store]); return s; }
+// Re-render only when the selected part changes (a hover or a toast shouldn't redraw the whole table).
+const shallowEq = (a, b) => { if (a === b) return true; if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false; const ka = Object.keys(a), kb = Object.keys(b); return ka.length === kb.length && ka.every(k => a[k] === b[k]); };
+export function useSel(store, sel) {
+  const selRef = useRef(sel); selRef.current = sel;
+  const [v, set] = useState(() => sel(store.get()));
+  useEffect(() => store.sub(s => { const nv = selRef.current(s); set(old => shallowEq(old, nv) ? old : nv); }), [store]);
+  return shallowEq(v, sel(store.get())) ? v : sel(store.get());
+}
 
 export const rand32 = () => { const a = new Uint32Array(1); crypto.getRandomValues(a); return a[0]; };
 
@@ -124,8 +132,9 @@ export class GameController {
     const names = { pass: 'Continue', next: 'Next step', endTurn: 'End turn', toStep: 'Jump to step', tap: 'Tap/untap', addMana: 'Tap for mana', clearPool: 'Clear mana pool', declareAttackers: 'Declare attackers', declareBlockers: 'Declare blockers' };
     return l.slice(0, 2).join(' · ') || names[a.t] || a.t;
   }
-  async walkBack() {
+  async walkBack(expectKey) {
     const a = this.lastAction(); if (!a || a.t === 'setup') return { ok: false, why: 'Nothing to walk back.' };
+    if (expectKey && a.key !== expectKey) return { ok: false, why: 'Someone did something else just now, so nothing was undone.' };
     if (this.hasBots()) await this.pauseBots('Paused after an undo, so the computer doesn\'t just redo its move.');
     await net.removeAction(this.id, a.key); return { ok: true };
   }
