@@ -76,6 +76,7 @@ function GameRoute({ id, user }) {
   useEffect(() => () => g.close(), [g]);
   const { meta, st } = useStore(g.store);
   useEffect(() => { if (meta && meta.status !== 'lobby') net.setPresence(id, g.mySeat()).catch(() => { }); }, [meta?.status]);
+  useEffect(() => () => { net.clearPresence(id).catch(() => { }); }, [id]);
   const leave = () => { location.hash = ''; };
   if (meta === undefined) return html`<div class="loading">Opening table…</div>`;
   if (!meta) return html`<div class="center-screen"><div class="card-box"><p>That table doesn't exist anymore.</p><a class="btn" href="#">Back</a></div></div>`;
