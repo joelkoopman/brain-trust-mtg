@@ -18,7 +18,7 @@ const send = a => G.send(a);
 export function GameView({ g, onLeave }) {
   G = g; setG(g);
   const { st, meta, undo } = useStore(g.store);
-  const u = useSel(ui, s => ({ logOpen: s.logOpen, pick: s.pick, judgeOpen: s.judgeOpen }));
+  const u = useSel(ui, s => { const { preview, menu, toast, ...rest } = s; return rest; }); // hover zooms, menus and toasts don't redraw the table
   const me = g.mySeat();
   useKeys(st, me);
   useTurnCues(st, me);
@@ -464,7 +464,7 @@ function openZone(st, i, zone, me) { openDialog('zone', { owner: i, zone, cardMe
 
 // ---------------------------------------------------------------- hand
 function Hand({ st, me }) {
-  useSel(ui, s => ({ dropOver: s.dropOver, pick: s.pick, dragging: s.dragging }));
+  useSel(ui, s => { const { preview, menu, toast, ...rest } = s; return rest; });
   const ids = applyOrder(st.z[me].hand, 'hand');
   const n = ids.length;
   return html`<div class="hand"><div class="hand-cards" style=${{ '--n': n }}>
@@ -673,7 +673,7 @@ export function canPlayNow(st, p, c) {
   const d = def(c);
   const myMain = st.turn.active === p && ['main1', 'main2'].includes(st.turn.step) && !st.stack.length;
   if (isType(d, 'Land')) return c.zone === 'hand' && myMain && st.players[p].landDrops < E.landLimit(st, p);
-  const instantish = /Instant/.test(d.type || '') || (d.kw || []).includes('Flash');
+  const instantish = /Instant/.test(d.type || '') || (d.kw || []).includes('Flash') || (E.planeName(st) === 'Akoum' && /Enchantment/.test(d.type || ''));
   if (!instantish && !myMain) return false;
   try { return !!E.autoPay(st, p, E.spellCost(st, p, c), 0); } catch { return false; }
 }

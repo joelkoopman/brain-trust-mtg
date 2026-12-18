@@ -21,6 +21,7 @@ export function castOptions(c) {
   if (d.layout === 'adventure' && d.faces) opts.push({ key: 'adventure', label: `Cast ${d.faces[1].name} (adventure)`, face: 1 });
   if (/Flashback/.test(t) && z === 'graveyard') opts.unshift({ key: 'flashback', label: 'Flashback', alt: 'flashback' });
   else if (z === 'graveyard' && st().auto && st().pastInFlames?.[c.owner] === st().turn.n && /Instant|Sorcery/.test(d.type || '')) opts.unshift({ key: 'flashback', label: 'Flashback (Past in Flames)', alt: 'flashback' });
+  else if (z === 'graveyard' && E.planeName(st()) === 'Otaria' && /Instant|Sorcery/.test(d.type || '')) opts.unshift({ key: 'flashback', label: 'Flashback (Otaria)', alt: 'flashback' });
   if (/Blitz/.test(t) && (z === 'hand' || (z === 'graveyard' && /cast this card from your graveyard using its blitz/.test(t)))) opts.push({ key: 'blitz', label: 'Blitz (haste, sacrifice at end step, draw when it dies)', alt: 'blitz' });
   if (/Foretell/.test(t) && z === 'exile' && c.exiledFaceDown) opts.unshift({ key: 'foretell', label: 'Cast foretold card', alt: 'foretell' });
   if (/Overload/.test(t)) opts.push({ key: 'overload', label: 'Overload', alt: 'overload' });
@@ -57,7 +58,7 @@ export function CastDialog({ iid, opts, sel: sel0 }) {
   const pay = E.autoPay(sPay, p, cost, x, extra);
   const face = o.face != null && d.faces ? d.faces[o.face] : null;
   const tl = face ? face.type_line : d.type;
-  const instantish = /Instant/.test(tl || '') || /^Flash$/m.test(d.text || '') || (d.kw || []).includes('Flash') || o.alt === 'miracle';
+  const instantish = /Instant/.test(tl || '') || /^Flash$/m.test(d.text || '') || (d.kw || []).includes('Flash') || o.alt === 'miracle' || (E.planeName(s) === 'Akoum' && /Enchantment/.test(tl || ''));
   const sorceryOk = s.turn.active === p && ['main1', 'main2'].includes(s.turn.step) && !s.stack.length;
   const warn = !instantish && !sorceryOk;
   const tprob = A.targetProblem(s, p, c, { face: o.face, alt: o.alt });

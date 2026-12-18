@@ -216,6 +216,14 @@ function survives(st, a, b) { // does a survive being blocked by / blocking b?
 }
 function kills(st, a, b) { const ka = E.kwOf(st, a), kb = E.kwOf(st, b); const [pa] = E.pt(st, a); const [, tb] = E.pt(st, b); if (kb.has('indestructible') || pa <= 0) return false; if (ka.has('deathtouch')) return true; return pa * (ka.has('double strike') ? 2 : 1) >= tb - (b.damage || 0); }
 
+// Creatures that must attack (goaded, Khârn, Knight Rampager, Ravener's target) go in even if the plan left them home.
+function withRequirements(st, p, atk) {
+  const out = { ...atk }; const opps = E.alive(st).filter(i => i !== p); if (!opps.length) return out;
+  for (const a of st.bf) { const c = C(st, a); if (!c || c.ctrl !== p || out[c.iid] != null || !E.isCreature(st, c) || c.tapped || (c.sick && !E.kwOf(st, c).has('haste')) || /Defender/.test(def(c).text || '')) continue;
+    const must = c.mustAttack && c.mustAttack.turn === st.turn.n && opps.includes(c.mustAttack.p) ? c.mustAttack.p : (c.goaded || def(c).name === 'Khârn the Betrayer') ? opps.slice().sort((x, y) => st.players[x].life - st.players[y].life)[0] : null;
+    if (must != null) out[c.iid] = must; }
+  return out;
+}
 export function planAttack(st, p) {
   const attackers = creatures(st, p).filter(c => canAttack(st, c)); const os = opps(st, p);
   if (!attackers.length || !os.length) return {};
@@ -300,7 +308,7 @@ export function botMove(st, p, avoid) {
     const eq = equipMove(st, p, avoid); if (eq) return { a: eq, kind: 'play' };
     return { a: { t: 'next' }, kind: 'step' };
   }
-  if (step === 'attackers' && st.combat && !st.combat.declared) return { a: { t: 'declareAttackers', attacks: planAttack(st, p) }, kind: 'combat' };
+  if (step === 'attackers' && st.combat && !st.combat.declared) return { a: { t: 'declareAttackers', attacks: withRequirements(st, p, planAttack(st, p)) }, kind: 'combat' };
   if (step === 'blockers' && st.combat) { if (E.defenders(st).some(x => !st.combat.blocksDone[x])) return null; return { a: { t: 'next' }, kind: 'step' }; }
   return { a: { t: 'next' }, kind: 'step' };
 }
