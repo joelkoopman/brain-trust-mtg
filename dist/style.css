@@ -501,3 +501,9 @@ input.short { width: 62px; }
 /* distribute: keep every stepper on one line however the card names wrap */
 .dp-dist { align-items: stretch; } .dp-drow { justify-content: space-between; width: 104px; } .dp-drow .stepper { margin-top: auto; }
 .toast { font-size: 19px; max-width: min(70vw, 720px); text-align: center; background: rgba(10, 16, 30, .88); border: 1px solid var(--line2); border-radius: 12px; padding: 10px 20px; }
+/* phase bar at laptop widths: groups never squeeze into each other; short labels and a short Skip button below 1500px */
+.pg { flex-shrink: 0; }
+.skip-s { display: none; }
+@media (max-width: 1700px) { .step .sl { display: none; } .step .ss { display: inline; } .pg-steps .step { padding: 2px 4px; font-size: 11px; } .pg { padding: 2px 2px; } .skip-l { display: none; } .skip-s { display: inline; } }
+@media (max-width: 1300px) { .pg-steps .step { padding: 2px 3px; font-size: 10.5px; } .pg-steps { gap: 0; } }
+@media (max-width: 1400px) { .tbt { display: none; } }
