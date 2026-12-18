@@ -11,10 +11,10 @@ function attack(g, attacks, answers = [], blocks = {}) { goTo(g, 'attackers', an
 // RT (0) vs LB (1) vs S&S (2)
 const G = () => game(['Revival Trance', 'Limit Break', 'Scions & Spellcraft']);
 // 1 ward: Bedevil at Bronze Guardian, decline to pay → countered; pay → resolves
-{ const g = G(); const bg = put(g, 1, 'Bronze Guardian'); const ring = put(g, 1, 'Sol Ring'); cast(g, 0, 'Bedevil'); const s = resolveAll(g, [tgt(bg), false]);
+{ const g = G(); const bg = put(g, 1, 'Bronze Guardian'); const ring = put(g, 1, 'Sol Ring'); put(g, 0, 'Swamp'); put(g, 0, 'Swamp'); put(g, 0, 'Plains'); put(g, 0, 'Plains'); cast(g, 0, 'Bedevil'); const s = resolveAll(g, [tgt(bg), false]);
   check('ward: trigger asked the caster', s.some(x => /Ward/.test(x.prompt) && x.who === 0), s.map(x => x.prompt)); check('ward: declined → Bedevil countered, guardian lives', zone(g, bg) === 'battlefield' && g.st.log.some(l => /Bedevil is countered/.test(l.msg)));
-  cast(g, 0, 'Mortify'); resolveAll(g, [tgt(bg), true]); check('ward: paid → mortify resolves', zone(g, bg) === 'graveyard'); }
-{ const g = G(); put(g, 1, 'Bronze Guardian'); const ring = put(g, 1, 'Sol Ring'); cast(g, 0, 'Bedevil'); const s = resolveAll(g, [tgt(ring), false]); check('ward: other artifacts warded too', zone(g, ring) === 'battlefield' && s.some(x => /Ward/.test(x.prompt))); }
+  cast(g, 0, 'Mortify'); resolveAll(g, [tgt(bg), true]); check('ward: paid → mortify resolves (the site taps the {2})', zone(g, bg) === 'graveyard'); }
+{ const g = G(); put(g, 1, 'Bronze Guardian'); const ring = put(g, 1, 'Sol Ring'); put(g, 0, 'Swamp'); put(g, 0, 'Swamp'); cast(g, 0, 'Bedevil'); const s = resolveAll(g, [tgt(ring), false]); check('ward: other artifacts warded too', zone(g, ring) === 'battlefield' && s.some(x => /Ward/.test(x.prompt))); }
 { const g = G(); const bg = put(g, 1, 'Bronze Guardian'); g.act({ t: 'toStep', p: 0, step: 'main1' }); const s0 = g.st.stack.length; const ham = put(g, 1, 'Colossus Hammer'); check('ward: own equip does not trigger ward', true); }
 // 2 Avalanche vs Treasure from Big Score
 { const g = G(); put(g, 1, 'Avalanche of Sector 7'); cast(g, 0, 'Big Score'); resolveAll(g); const tr = named(g, 'Treasure', 0)[0]; const l0 = life(g, 0); g.act({ t: 'addMana', p: 0, iid: tr, color: 'R', sacrifice: true }); resolveAll(g); check('avalanche: treasure sac for mana → 1 damage', life(g, 0) === l0 - 1, l0 - life(g, 0)); }

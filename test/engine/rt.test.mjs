@@ -10,7 +10,7 @@ function goTo(g, step, answers = []) { for (let k = 0; k < 40 && g.st.turn.step 
 function passTurn(g, answers = []) { const n = g.st.turn.n; for (let k = 0; k < 60 && g.st.turn.n === n; k++) { if (A.currentDecision(g.st) || g.st.stack.length) { resolveAll(g, answers); continue; } g.act({ t: 'next', p: g.st.turn.active }); } }
 function attack(g, attacks, answers = []) { goTo(g, 'attackers', answers); resolveAll(g, answers); g.act({ t: 'declareAttackers', p: g.st.turn.active, attacks }); resolveAll(g, answers); g.act({ t: 'next', p: g.st.turn.active }); resolveAll(g, answers); for (const d of E.defenders(g.st)) { g.act({ t: 'declareBlockers', p: d, blocks: {} }); resolveAll(g, answers); } g.act({ t: 'next', p: g.st.turn.active }); resolveAll(g, answers); goTo(g, 'endcombat', answers); }
 // 1 Terra
-{ const g = G(); const te = put(g, ANN, 'Terra, Herald of Hope'); const ss = toGy(g, ANN, "Stitcher's Supplier"); const g0 = gy(g); goTo(g, 'combat'); resolveAll(g);
+{ const g = G(); const te = put(g, ANN, 'Terra, Herald of Hope'); put(g, ANN, 'Plains'); put(g, ANN, 'Plains'); const ss = toGy(g, ANN, "Stitcher's Supplier"); const g0 = gy(g); goTo(g, 'combat'); resolveAll(g);
   check('terra: milled 2, flying', gy(g) === g0 + 2 && E.kwOf(g.st, g.st.cards[te]).has('flying')); attack(g, { [te]: BOB }, [true, tgt(ss)]); check('terra: returned supplier tapped', zone(g, ss) === 'battlefield' && g.st.cards[ss].tapped, zone(g, ss)); }
 // 2 Celes + Reanimate
 { const g = G(); const h = g.st.z[ANN].hand.slice(0, 2); const n0 = hand(g); cast(g, ANN, 'Celes, Rune Knight'); resolveAll(g, [h]); check('celes: discard 2 draw 3', hand(g) === n0 + 1 - 1 - 2 + 3, [n0, hand(g)]);
@@ -27,7 +27,7 @@ function attack(g, attacks, answers = []) { goTo(g, 'attackers', answers); resol
 // 7 Falcon
 { const g = G(); const f = put(g, ANN, 'The Falcon, Airship Restored'); g.st.cards[f].animated = true; const ti = toGy(g, ANN, 'Sun Titan'); attack(g, { [f]: BOB }, [true, tgt(ti), { tg: [[]] }]); check('falcon: sacrificed, titan back', zone(g, f) === 'graveyard' && zone(g, ti) === 'battlefield', [zone(g, f), zone(g, ti)]); }
 // 8 Interceptor
-{ const g = G(); const te = put(g, ANN, 'Terra, Herald of Hope'); const ic = toGy(g, ANN, "Interceptor, Shadow's Hound"); attack(g, { [te]: BOB }, [true]); check('interceptor: returned attacking', zone(g, ic) === 'battlefield', zone(g, ic)); }
+{ const g = G(); const te = put(g, ANN, 'Terra, Herald of Hope'); put(g, ANN, 'Swamp'); put(g, ANN, 'Swamp'); put(g, ANN, 'Swamp'); const ic = toGy(g, ANN, "Interceptor, Shadow's Hound"); attack(g, { [te]: BOB }, [true]); check('interceptor: returned attacking', zone(g, ic) === 'battlefield', zone(g, ic)); }
 // 9 Rejoin the Fight
 { const g = G(); const a = toGy(g, ANN, 'Sun Titan'), b = toGy(g, ANN, "Stitcher's Supplier"); cast(g, ANN, 'Rejoin the Fight'); resolveAll(g, [[a], [b]]); check('rejoin: both returned', zone(g, a) === 'battlefield' && zone(g, b) === 'battlefield'); }
 // 10 Shadow, 11 Siegfried

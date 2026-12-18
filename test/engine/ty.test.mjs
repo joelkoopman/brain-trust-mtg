@@ -38,7 +38,7 @@ function attack(g, attacks, answers = [], blocks = {}) { goTo(g, 'attackers', an
 // Screamer-Killer, Hormagaunt Horde from the graveyard, Lictor
 { const g = G(); put(g, TY, 'Screamer-Killer'); cast(g, TY, 'Old One Eye'); resolveAll(g, [tgt(BOB)]); check('screamer-killer: 5 to Bob', life(g, BOB) === 35); check('old one eye: 5/5 Tyranid token', named(g, 'Tyranid', TY).length === 1);
   const tk = named(g, 'Tyranid', TY)[0]; check('old one eye: others have trample', kw(g, tk).has('trample'));
-  const hh = toGy(g, TY, 'Hormagaunt Horde'); g.act({ t: 'playLand', p: TY, iid: toHand(g, TY, 'Forest') }); resolveAll(g, [true]); check('hormagaunt horde back to hand on landfall', zone(g, hh) === 'hand');
+  const hh = toGy(g, TY, 'Hormagaunt Horde'); put(g, TY, 'Forest'); put(g, TY, 'Forest'); g.act({ t: 'playLand', p: TY, iid: toHand(g, TY, 'Forest') }); resolveAll(g, [true]); check('hormagaunt horde back to hand on landfall (paying {2}{G})', zone(g, hh) === 'hand');
   const l = cast(g, TY, 'Lictor'); resolveAll(g); check('lictor: no token without an opponent creature entering', named(g, 'Tyranid Warrior', TY).length === 0);
   g.act({ t: 'move', p: BOB, iids: [find(g, BOB, 'Gyre Sage')], to: 'battlefield' }); resolveAll(g); g.act({ t: 'move', p: TY, iids: [l], to: 'hand' }); cast(g, TY, l); resolveAll(g); check('lictor: token after an opponent creature entered', named(g, 'Tyranid Warrior', TY).length === 1); }
 // Sporocyst, Tervigon, Tyrant Guard, Deathleaper

@@ -49,7 +49,7 @@ function attack(g, attacks, blocks = {}, answers = []) {
 { const g = G(); const w = put(g, BOB, 'Wakka, Devoted Guardian'); g.st.cards[w].tapped = true; const h0 = hand(g); const os = cast(g, ANN, 'Observed Stasis'); resolveAll(g, [tgt(w)]);
   check('stasis: attached', g.st.cards[os].attachedTo === w); check('stasis: drew 1 (one tapped creature)', hand(g) === h0 + 1, [h0, hand(g)]); check('stasis: no abilities', E.kwOf(g.st, g.st.cards[w]).size === 0);
   const gs = put(g, CAT, 'Bastion Protector'); const eye = cast(g, ANN, 'Eye of Nidhogg'); resolveAll(g, [tgt(gs)]); const c = g.st.cards[gs];
-  check('eye: 4/2 flying deathtouch goaded', E.pt(g.st, c).join('/') === '4/2' && E.kwOf(g.st, c).has('flying') && E.kwOf(g.st, c).has('deathtouch') && c.goaded, [E.pt(g.st, c), [...E.kwOf(g.st, c)]]);
+  check('eye: 4/2 flying deathtouch goaded', E.pt(g.st, c).join('/') === '4/2' && E.kwOf(g.st, c).has('flying') && E.kwOf(g.st, c).has('deathtouch') && E.isGoaded(g.st, c), [E.pt(g.st, c), [...E.kwOf(g.st, c)]]);
   g.act({ t: 'move', p: CAT, iids: [gs], to: 'graveyard' }); resolveAll(g); check('eye: back to hand', zone(g, eye) === 'hand', zone(g, eye)); }
 // 13 Fandaniel
 { const g = G(); put(g, ANN, 'Fandaniel, Telophoroi Ascian'); const s = []; const gs = put(g, BOB, 'Gyre Sage'); cast(g, ANN, 'Swords to Plowshares'); resolveAll(g, [d => { s.push(d.spec.type); return d.spec.type === 'targets' ? tgt(gs) : undefined; }]);

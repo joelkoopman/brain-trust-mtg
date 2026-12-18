@@ -1,6 +1,6 @@
 // Review: compare creature ability icons (ui_kw.kwIcons) with each creature's printed Oracle keywords, for every creature in all 8 decks.
 import { E, A, cards as CARDS, game, put, resolveAll } from './common.mjs';
-const { kwIcons } = await import('/home/claude/bt-work/app/src/ui_kw.js');
+const { kwIcons } = await import('../../app/src/ui_kw.js');
 const DB = CARDS.DB;
 const KW = ['flying', 'reach', 'menace', 'deathtouch', 'double strike', 'first strike', 'trample', 'lifelink', 'vigilance', 'hexproof', 'shroud', 'indestructible'];
 const decks = Object.keys(DB.decks);

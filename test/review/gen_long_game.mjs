@@ -1,7 +1,7 @@
 // Generate a long random 3-player game's action log (for browser performance checks) → /home/claude/review/work/long_actions.json
 import fs from 'fs';
-import { E, A, game, resolveAll, defaultAnswer } from '/home/claude/bt-work/test/engine/harness.mjs';
-import { def, isType } from '/home/claude/bt-work/app/src/cards.js';
+import { E, A, game, resolveAll, defaultAnswer } from '../engine/harness.mjs';
+import { def, isType } from '../../app/src/cards.js';
 function rnd(seed) { let a = seed >>> 0; return () => { a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
 const R = rnd(4242); const decks = ['The Ruinous Powers', 'Tyranid Swarm', 'Forces of the Imperium'];
 const g = game(decks, true, true); const st = g.st;

@@ -12,7 +12,7 @@ import { E, A, cards as CARDS, game, put, toHand, toGy, cast, resolveAll, check,
   check('APNAP: the non-active player\'s trigger is on top (resolves first)', g.st.stack.length === 2 && g.st.stack[1].ctrl === BOB, order); }
 
 // Two of Ann's own triggers at once (Imotekh beginning of combat + Chaos Terminator Lord) — is there any way to choose their order?
-{ const src = (await import('fs')).readFileSync('/home/claude/bt-work/app/src/engine.js', 'utf8');
+{ const src = (await import('fs')).readFileSync('../../app/src/engine.js', 'utf8');
   check('engine has an action to reorder triggers on the stack', /case 'reorderStack'|case 'orderTriggers'|case 'moveStack'/.test(src), 'no such action (only removeStack/forceResolve/manual)'); }
 
 process.exit(report() ? 1 : 0);

@@ -43,7 +43,7 @@ function pickTargets(st, p, g, taken, title, optional) {
   const score = o => {
     const own = owner(o) === p;
     if (moveFrom) { const c = C(st, o.id); if (!c || !own) return -999; const [, t] = E.pt(st, c); return t - 1 - (c.damage || 0) >= 1 ? 10 - cardValue(st, c) * 0.1 : -999; }
-    if (o.kind === 'player') { const pl = st.players[+o.id]; if (host) return own ? -100 : threat(st, +o.id) + (dmg && pl.life <= dmg ? 100 : 0) + (40 - pl.life) * 0.2; return own ? 50 : -threat(st, +o.id); }
+    if (o.kind === 'player') { const pl = st.players[+o.id]; if (host) return own ? -100 : threat(st, +o.id) + (dmg && pl.life <= dmg ? 100 : 0) + (40 - pl.life) * 0.2; return own ? 50 : -100 - threat(st, +o.id); } // a gift goes to an opponent only when it must
     if (o.kind === 'spell') return host ? (own ? -100 : 20) : (own ? 20 : -100);
     const c = C(st, o.id); if (!c) return -999; const v = cardValue(st, c);
     if (host) {
@@ -219,9 +219,12 @@ function kills(st, a, b) { const ka = E.kwOf(st, a), kb = E.kwOf(st, b); const [
 // Creatures that must attack (goaded, Khârn, Knight Rampager, Ravener's target) go in even if the plan left them home.
 function withRequirements(st, p, atk) {
   const out = { ...atk }; const opps = E.alive(st).filter(i => i !== p); if (!opps.length) return out;
-  for (const a of st.bf) { const c = C(st, a); if (!c || c.ctrl !== p || out[c.iid] != null || !E.isCreature(st, c) || c.tapped || (c.sick && !E.kwOf(st, c).has('haste')) || /Defender/.test(def(c).text || '')) continue;
-    const must = c.mustAttack && c.mustAttack.turn === st.turn.n && opps.includes(c.mustAttack.p) ? c.mustAttack.p : (c.goaded || def(c).name === 'Khârn the Betrayer') ? opps.slice().sort((x, y) => st.players[x].life - st.players[y].life)[0] : null;
-    if (must != null) out[c.iid] = must; }
+  const weakest = list => list.slice().sort((x, y) => st.players[x].life - st.players[y].life)[0];
+  for (const a of st.bf) { const c = C(st, a); if (!c || c.ctrl !== p || !E.isCreature(st, c) || c.tapped || (c.sick && !E.kwOf(st, c).has('haste')) || /Defender/.test(def(c).text || '')) continue;
+    const planned = out[c.iid] != null ? +out[c.iid] : null;
+    if (c.mustAttack && c.mustAttack.turn === st.turn.n && opps.includes(c.mustAttack.p)) { out[c.iid] = c.mustAttack.p; continue; } // "attacks that player if able"
+    if (E.isGoaded(st, c)) { const gs = E.goaders(st, c); const ok = opps.filter(o => !gs.includes(o)); const pool = ok.length ? ok : opps; if (planned == null || !pool.includes(planned)) out[c.iid] = weakest(pool); continue; }
+    if (def(c).name === 'Khârn the Betrayer' && planned == null) out[c.iid] = weakest(opps); }
   return out;
 }
 export function planAttack(st, p) {
