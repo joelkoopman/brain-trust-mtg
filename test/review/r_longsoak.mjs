@@ -1,8 +1,8 @@
 // Review: long random-play games run to completion (or 70 turns), 3 players, all 8 decks, quick mode on.
 // Detects: exceptions, script errors (⚠ in log), stuck states (stack/decision left that resolveAll can't clear),
 // replay drift, and measures per-action apply time and full-replay time late in the game.
-import { E, A, game, resolveAll, defaultAnswer } from '/home/claude/bt-work/test/engine/harness.mjs';
-import { def, isType, activatedAbilities } from '/home/claude/bt-work/app/src/cards.js';
+import { E, A, game, resolveAll, defaultAnswer } from '../engine/harness.mjs';
+import { def, isType, activatedAbilities } from '../../app/src/cards.js';
 const decksAll = ['Counter Blitz', 'Limit Break', 'Revival Trance', 'Scions & Spellcraft', 'Forces of the Imperium', 'Necron Dynasties', 'The Ruinous Powers', 'Tyranid Swarm'];
 function rnd(seed) { let a = seed >>> 0; return () => { a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
 const N = +(process.argv[2] || 10), START = +(process.argv[3] || 0), MAXT = +(process.argv[4] || 70);

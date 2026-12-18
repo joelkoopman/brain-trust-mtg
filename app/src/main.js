@@ -89,7 +89,7 @@ function Seating({ g, meta, user }) {
   const local = net.isLocal();
   const taken = Object.entries(seats).filter(([, s]) => s);
   const mine = taken.filter(([, s]) => s.uid === user.uid);
-  const addBot = (i) => { const deck = Object.keys(DB.decks)[(i + 4) % Object.keys(DB.decks).length]; const n = taken.filter(([, x]) => x.bot).length; net.setSeat(g.id, i, { bot: true, uid: 'bot-' + i, name: n ? `Computer ${n + 1}` : 'Computer', deck, commander: DB.decks[deck].commander }); };
+  const addBot = (i) => { const deck = Object.keys(DB.decks)[(i + 4) % Object.keys(DB.decks).length]; const used = new Set(taken.filter(([, x]) => x.bot).map(([, x]) => x.name)); let k = 1; while (used.has(k === 1 ? 'Computer' : `Computer ${k}`)) k++; net.setSeat(g.id, i, { bot: true, uid: 'bot-' + i, name: k === 1 ? 'Computer' : `Computer ${k}`, deck, commander: DB.decks[deck].commander }); };
   const sit = (i) => { const deck = Object.keys(DB.decks)[i % 4]; net.setSeat(g.id, i, { uid: user.uid, name: local ? ['Joel', 'Sam', 'Alex', 'Pat'][i] : user.name, deck, commander: DB.decks[deck].commander }); };
   const [dealing, setDealing] = useState(false);
   const start = async () => {

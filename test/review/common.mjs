@@ -1,6 +1,6 @@
 // Shared helpers for review repro tests. Uses the engine in the review copy (same source as branch v2/main).
-export * from '/home/claude/bt-work/test/engine/harness.mjs';
-import { E, A, cards as CARDS, resolveAll } from '/home/claude/bt-work/test/engine/harness.mjs';
+export * from '../engine/harness.mjs';
+import { E, A, cards as CARDS, resolveAll } from '../engine/harness.mjs';
 export const AN = 0, BOB = 1, CAT = 2;
 export const T = (kind, id) => ({ kind, id });
 export const tgt = (...ids) => ({ tg: [ids.map(i => typeof i === 'number' ? T('player', i) : T('card', i))] });

@@ -197,6 +197,7 @@ export function triggers(d) {
     if (/^Equipped creature .*"Whenever this creature attacks/.test(l)) { add2('equippedAttack', raw); continue; }
     if (/^Whenever equipped creature dies/.test(l)) { add2('equippedDies', raw); continue; }
     if (/^Whenever a legendary creature you control enters/.test(l)) { add2('legendaryEnters', raw); continue; }
+    if (/^Partner with /.test(l)) { add2('partnerWith', (raw.match(/\((When this creature enters[^)]*)\)/) || [])[1] || raw); continue; }
     if (/^Whenever this Vehicle becomes crewed/.test(l)) { add2('crewed', raw); continue; }
     if (/^Whenever one or more tokens you control enter/.test(l)) { add2('tokensEnter', raw); continue; }
     if (/^Whenever a creature an opponent controls dies/.test(l)) { add2('oppCreatureDies', raw); continue; }
