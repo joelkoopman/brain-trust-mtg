@@ -1,0 +1,42 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "allowed": {
+      ".read": "auth != null && auth.token.email_verified == true && auth.token.email.toLowerCase() == 'ADMIN_EMAIL'",
+      ".write": "auth != null && auth.token.email_verified == true && auth.token.email.toLowerCase() == 'ADMIN_EMAIL'",
+      "$k": {
+        ".read": "auth != null && auth.token.email.toLowerCase().replace('.', ',') == $k"
+      }
+    },
+    "users": {
+      ".read": "auth != null && auth.token.email_verified == true && (auth.token.email.toLowerCase() == 'ADMIN_EMAIL' || root.child('allowed').child(auth.token.email.toLowerCase().replace('.', ',')).val() == true)",
+      "$uid": {
+        ".write": "auth != null && auth.token.email_verified == true && (auth.token.email.toLowerCase() == 'ADMIN_EMAIL' || root.child('allowed').child(auth.token.email.toLowerCase().replace('.', ',')).val() == true) && auth.uid == $uid"
+      }
+    },
+    "games": {
+      ".read": "auth != null && auth.token.email_verified == true && (auth.token.email.toLowerCase() == 'ADMIN_EMAIL' || root.child('allowed').child(auth.token.email.toLowerCase().replace('.', ',')).val() == true)",
+      ".write": "auth != null && auth.token.email_verified == true && (auth.token.email.toLowerCase() == 'ADMIN_EMAIL' || root.child('allowed').child(auth.token.email.toLowerCase().replace('.', ',')).val() == true)"
+    },
+    "gameIndex": {
+      ".read": "auth != null && auth.token.email_verified == true && (auth.token.email.toLowerCase() == 'ADMIN_EMAIL' || root.child('allowed').child(auth.token.email.toLowerCase().replace('.', ',')).val() == true)",
+      ".write": "auth != null && auth.token.email_verified == true && (auth.token.email.toLowerCase() == 'ADMIN_EMAIL' || root.child('allowed').child(auth.token.email.toLowerCase().replace('.', ',')).val() == true)",
+      ".indexOn": [
+        "created"
+      ]
+    },
+    "records": {
+      ".read": "auth != null && auth.token.email_verified == true && (auth.token.email.toLowerCase() == 'ADMIN_EMAIL' || root.child('allowed').child(auth.token.email.toLowerCase().replace('.', ',')).val() == true)",
+      ".write": "auth != null && auth.token.email_verified == true && (auth.token.email.toLowerCase() == 'ADMIN_EMAIL' || root.child('allowed').child(auth.token.email.toLowerCase().replace('.', ',')).val() == true)"
+    },
+    "config": {
+      ".read": "auth != null && auth.token.email_verified == true && (auth.token.email.toLowerCase() == 'ADMIN_EMAIL' || root.child('allowed').child(auth.token.email.toLowerCase().replace('.', ',')).val() == true)",
+      ".write": "auth != null && auth.token.email_verified == true && auth.token.email.toLowerCase() == 'ADMIN_EMAIL'"
+    },
+    "reports": {
+      ".read": "auth != null && auth.token.email_verified == true && (auth.token.email.toLowerCase() == 'ADMIN_EMAIL' || root.child('allowed').child(auth.token.email.toLowerCase().replace('.', ',')).val() == true)",
+      ".write": "auth != null && auth.token.email_verified == true && (auth.token.email.toLowerCase() == 'ADMIN_EMAIL' || root.child('allowed').child(auth.token.email.toLowerCase().replace('.', ',')).val() == true)"
+    }
+  }
+}
