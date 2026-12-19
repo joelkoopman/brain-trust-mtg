@@ -43,7 +43,7 @@ This repo is **public**. Hosting logins, server names, where passwords are kept,
 | Live site | DreamHost shared hosting. It's a static site: no PHP and no server code. |
 | DNS | Joel's DNS host has an A record for `mtg` pointing at the DreamHost site. |
 | Database and sign-in | Firebase project `brain-trust-mtg`: Realtime Database plus Google sign-in. The web config is in `app/src/config.js`. |
-| Database rules | **Only in the Firebase console** (not saved in this repo). They decide who may play (an allowlist under `allowed/`) and who is admin. |
+| Database rules | `firebase/database.rules.json` is a copy of what's live in the Firebase console (Realtime Database → Rules), saved Dec 18, 2026. Everything is closed by default. The admin can manage the allowlist (`allowed/`, keys are emails lowercased with `.` → `,`) and `config/`. The admin and allowlisted players can use everything else. In this public copy the admin's address is written `ADMIN_EMAIL`. To restore, put Joel's personal Gmail (lowercase) in its place and paste the file into the console. If the rules are changed in the console, update this copy. |
 | Judge API key | Stored in Firebase and read at runtime (`net.getSecret('anthropicKey')`). It's the key named "Brain Trust judge" in the Claude Console. |
 | Old host | Bluehost (in the TAMUGA account) still has an old copy, and `.cpanel.yml` here is left over from it. **Deploying there changes nothing live.** |
 
@@ -248,6 +248,8 @@ Nothing deploys automatically. The site folder on DreamHost holds plain copies o
    - Return only hashes or booleans from page JavaScript.
    - Then load the page and check the `app.js?v=` stamp.
 
+The database rules are not part of the upload. They're only changed in the Firebase console. If they change, update `firebase/database.rules.json`.
+
 **Live right now:** build `mxtl6fam` (main `05fcc29`). SHA-256 prefixes:
 
 | File | Hash |
@@ -288,6 +290,5 @@ Nothing deploys automatically. The site folder on DreamHost holds plain copies o
 
 ### Small things still open
 
-- Database rules aren't saved in the repo. Export them from the Firebase console if they ever need to be rebuilt.
 - `test/t1–t13.py` are out of date and could be deleted or rewritten.
 - `.cpanel.yml` (Bluehost) does nothing now and could be deleted.
