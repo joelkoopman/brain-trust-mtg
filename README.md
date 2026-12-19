@@ -44,7 +44,7 @@ This repo is **public**. Hosting logins, server names, where passwords are kept,
 | DNS | Joel's DNS host has an A record for `mtg` pointing at the DreamHost site. |
 | Database and sign-in | Firebase project `brain-trust-mtg`: Realtime Database plus Google sign-in. The web config is in `app/src/config.js`. |
 | Database rules | `firebase/database.rules.json` is a copy of what's live in the Firebase console (Realtime Database → Rules), saved Dec 18, 2026. Everything is closed by default. The admin can manage the allowlist (`allowed/`, keys are emails lowercased with `.` → `,`) and `config/`. The admin and allowlisted players can use everything else. In this public copy the admin's address is written `ADMIN_EMAIL`. To restore, put Joel's personal Gmail (lowercase) in its place and paste the file into the console. If the rules are changed in the console, update this copy. |
-| Judge API key | Stored in Firebase and read at runtime (`net.getSecret('anthropicKey')`). It's the key named "Brain Trust judge" in the Claude Console. |
+| Judge API key | Stored in Firebase and read at runtime (`net.getSecret('anthropicKey')`). It's the key named "Brain Trust Judge" in the Claude Console's **MTG** workspace, which has a $10 monthly spending cap (set Dec 18, 2026). To replace the key, make a new one in that workspace, and have Joel paste it into Realtime Database → Data → `config/anthropicKey`. |
 | Old host | Bluehost (in the TAMUGA account) still has an old copy, and `.cpanel.yml` here is left over from it. **Deploying there changes nothing live.** |
 
 Firebase data paths:
