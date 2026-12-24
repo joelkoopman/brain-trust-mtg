@@ -6,7 +6,7 @@ import { def, shortName, isType } from './cards.js';
 import * as E from './engine.js';
 import { net } from './net.js';
 import { tipsFor, canAttackNow } from './tips.js';
-import { canPlayNow, usableAbilities, untappedMana } from './able.js';
+import { castWorks, usableAbilities, untappedMana } from './able.js';
 import { boardSummary, callClaude } from './ui_judge.js';
 
 export const tipsOn = () => ui.get().tips !== false;
@@ -23,6 +23,8 @@ export function TipLine({ g, st, me }) {
     return () => clearTimeout(t);
   }, [v, me, atk, on]);
   const tip = on ? tips.find(t => !gone[t.key]) : null;
+  const seen = useRef([]); if (tip && /^(?:trig|shroud):/.test(tip.key) && !seen.current.includes(tip.key)) seen.current.push(tip.key);
+  useEffect(() => { if (seen.current.length) { const old = seen.current; seen.current = []; setGone(g0 => ({ ...g0, ...Object.fromEntries(old.map(k => [k, 1])) })); } }, [st.turn.n]); // these are worth saying once a game
   const cards = tip ? tip.iids.join() : '';
   useEffect(() => { ui.set({ tipCards: cards ? cards.split(',') : [] }); }, [cards]);
   useEffect(() => () => ui.set({ tipCards: [] }), []);
@@ -50,8 +52,8 @@ Point out at most three things, most useful first, one line each starting with "
 export function privateSummary(st, me) {
   const L = []; const hand = st.z[me].hand.map(i => st.cards[i]); const nm = c => def(c).name;
   L.push(`YOU ARE ${st.players[me].name}. It is ${st.turn.active === me ? 'your' : st.players[st.turn.active].name + "'s"} turn. Lands played this turn: ${st.players[me].landDrops} of ${E.landLimit(st, me)}. Mana you can still make: ${untappedMana(st, me)}.`);
-  L.push(`Your hand: ${hand.map(c => `${nm(c)}${canPlayNow(st, me, c) ? ' [can play now]' : ''}`).join(', ') || 'empty'}.`);
-  const cmd = st.z[me].command.map(i => st.cards[i]).filter(c => canPlayNow(st, me, c)); if (cmd.length) L.push(`You can cast from the command zone now: ${cmd.map(nm).join(', ')}.`);
+  L.push(`Your hand: ${hand.map(c => `${nm(c)}${castWorks(st, me, c) ? ' [can play now]' : ''}`).join(', ') || 'empty'}.`);
+  const cmd = st.z[me].command.map(i => st.cards[i]).filter(c => castWorks(st, me, c)); if (cmd.length) L.push(`You can cast from the command zone now: ${cmd.map(nm).join(', ')}.`);
   const mine = st.bf.map(i => st.cards[i]).filter(c => c.ctrl === me);
   const use = mine.flatMap(c => usableAbilities(st, me, c).map(({ ab }) => `${shortName(nm(c))}: ${ab.text}`)); if (use.length) L.push(`Abilities you can use now:\n${[...new Set(use)].slice(0, 15).join('\n')}`);
   const atk = mine.filter(c => canAttackNow(st, c)); if (atk.length) L.push(`Creatures able to attack this turn: ${atk.map(c => `${shortName(nm(c))} (${E.pt(st, c).join('/')}${[...E.kwOf(st, c)].length ? ', ' + [...E.kwOf(st, c)].join(', ') : ''})`).join('; ')}.`);

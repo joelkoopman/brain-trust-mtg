@@ -58,13 +58,22 @@ export function usableAbilities(st, p, c, { crew = false } = {}) {
 }
 export function canActivate(st, p, c) { return usableAbilities(st, p, c).length > 0; }
 
+// Conqueror's Flail on a creature: its controller's opponents can't cast spells during that player's turn.
+export function castLocked(st, p) { const a = st.turn.active; return st.auto && a !== p && st.bf.some(i => { const e = E.getCard(st, i); return e && e.ctrl === a && e.attachedTo && def(e).name === "Conqueror's Flail"; }); }
+// Can this creature attack that player at all? (vow counters, Assault Suit)
+export function mayAttack(st, c, o) { return !(c.counters?.vow && c.vowFrom === o) && !st.bf.some(x => { const e = E.getCard(st, x); return e && e.attachedTo === c.iid && def(e).name === 'Assault Suit' && e.ctrl === o; }); }
 export function canPlayNow(st, p, c) {
-  if (!c || st.phase !== 'play' || st.over || st.players[p]?.lost) return false;
+  if (!c || st.phase !== 'play' || st.over || st.players[p]?.lost || castLocked(st, p)) return false;
   const d = def(c); const main = myMain(st, p);
   if (isType(d, 'Land')) return c.zone === 'hand' && main && st.players[p].landDrops < E.landLimit(st, p);
   const instantish = /Instant/.test(d.type || '') || (d.kw || []).includes('Flash') || (E.planeName(st) === 'Akoum' && /Enchantment/.test(d.type || ''));
   if (!instantish && !main) return false;
   try { return !!E.autoPay(st, p, E.spellCost(st, p, c), 0); } catch { return false; }
 }
+// worth suggesting right now: payable, and it has something to target
+export function castWorks(st, p, c) { return canPlayNow(st, p, c) && !A.targetProblem(st, p, c, {}) && !(st.auto && A.probeModes(st, p, c)?.length === 0); }
 // how much mana a player could still make
-export function untappedMana(st, p) { try { return E.manaSources(st, p).reduce((t, s) => t + (s.amount || 1), 0) + Object.values(st.players[p].pool || {}).reduce((t, v) => t + v, 0); } catch { return 0; } }
+export function untappedMana(st, p) {
+  try { const best = {}; for (const s of E.manaSources(st, p)) best[s.iid] = Math.max(best[s.iid] || 0, s.amount - (s.payGeneric || 0) + (s.ovg ? 2 : 0)); // a permanent only taps once, whichever of its abilities is used
+    return Object.values(best).reduce((t, v) => t + v, 0) + Object.values(st.players[p].pool || {}).reduce((t, v) => t + v, 0); } catch { return 0; }
+}

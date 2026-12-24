@@ -91,7 +91,7 @@ export function CastDialog({ iid, opts, sel: sel0 }) {
         ${tprob ? html`<div class="warn">${tprob} Normally you can't cast it.</div>` : ''}
         ${helpKind ? html`<div class="helpers"><div class="note">${helpKind === 'delve' ? 'Delve: click graveyard cards to exile. Each pays {1}.' : helpKind === 'convoke' ? 'Convoke: click creatures to tap. Each pays {1} or one mana of its color.' : 'Improvise: click artifacts to tap. Each pays {1}.'}</div><div class="helper-list">${helperOpts.map(h => html`<button class=${'chip' + (used.includes(h) ? ' on' : '')} onMouseEnter=${e => hover(e, { iid: h, c: s.cards[h], d: def(s.cards[h]) })} onMouseLeave=${() => unhover()} onClick=${() => setHelpers(used.includes(h) ? used.filter(x => x !== h) : [...used, h])}>${shortName(def(s.cards[h]).name)}</button>`)}</div></div>` : ''}
         ${!helpKind && /Escalate|additional cost|As an additional cost/.test(d.text || '') && !(s.auto && A.cardIsScripted(d.name)) ? html`<div class="note">This card has extra or alternative costs (escalate, discard…). Handle those by hand, then cast without auto-pay if needed.</div>` : ''}
-        <div class="paybox">${pay ? html`<div class="pay-ok">Will tap: ${pay.sources.map(sx => html`<span class="chip">${shortName(def(s.cards[sx.iid]).name)}<small>${sx.color}${sx.sacrifice ? ' · sac' : ''}${sx.pain ? ' · 1 dmg' : ''}</small></span>`)}${Object.values(pay.pool || {}).some(v => v) ? html`<span class="chip">mana pool</span>` : ''}${!pay.sources.length && !Object.values(pay.pool || {}).some(v => v) ? 'nothing (free)' : ''}</div>` : html`<div class="warn">Not enough untapped mana sources for this cost.</div>`}</div>
+        <div class="paybox">${pay ? html`<div class="pay-ok">Will tap: ${pay.sources.map(sx => html`<span class="chip">${shortName(def(s.cards[sx.iid]).name)}<small>${sx.filter ? sx.filter.join('') : sx.color}${sx.sacrifice ? ' · sac' : ''}${sx.pain ? ' · 1 dmg' : ''}</small></span>`)}${Object.values(pay.pool || {}).some(v => v) ? html`<span class="chip">mana pool</span>` : ''}${!pay.sources.length && !Object.values(pay.pool || {}).some(v => v) ? 'nothing (free)' : ''}</div>` : html`<div class="warn">Not enough untapped mana sources for this cost.</div>`}</div>
         ${s.auto && A.castIsScripted(d.name, d) ? html`<div class="note auto-note">Automatic: after you cast it, the site asks for any modes and targets, then does what the card says.</div>` : html`<div class="targets">${targets.length ? html`Targets: ${targets.map(t => html`<span class="chip">${tgtName(t)}</span>`)}` : ''}<button class="btn small" onClick=${chooseTargets}>${targets.length ? 'Change targets' : 'Choose targets (optional)'}</button></div>`}
         <div class="oracle">${richText(face ? face.oracle_text : d.text)}</div>
       </div>
@@ -129,7 +129,7 @@ export async function activate(c, ab, opts = {}) {
   const base = { t: 'activate', iid: c.iid, text: ab.text, tap: /\{T\}/.test(costStr), sacrifice: sacSelf, removeCounter: removeCtr, ...(ab.via ? { via: ab.via } : {}) };
   if (ab.keyword === 'Equip') {
     const legendOnly = /^Equip legendary/.test(ab.text || '');
-    const r = await pick({ prompt: `Equip ${shortName(d.name)} to which ${legendOnly ? 'legendary ' : ''}creature?`, filter: (k, id) => k === 'card' && s.cards[id]?.zone === 'battlefield' && E.isCreature(s, s.cards[id]) && s.cards[id].ctrl === p && (!legendOnly || /Legendary/.test(def(s.cards[id]).type || '')) });
+    const r = await pick({ prompt: `Equip ${shortName(d.name)} to which ${legendOnly ? 'legendary ' : ''}creature?`, filter: (k, id) => k === 'card' && s.cards[id]?.zone === 'battlefield' && E.isCreature(s, s.cards[id]) && s.cards[id].ctrl === p && !(s.auto && E.cantTarget(s, s.cards[id], p)) && (!legendOnly || /Legendary/.test(def(s.cards[id]).type || '')) });
     if (!r?.length) return;
     const pay = E.autoPay(s, p, E.equipCost(s, p, c, r[0].id, pc), 0);
     return send({ ...base, tap: false, equip: true, target: r[0].id, pay: pay || undefined });
@@ -150,7 +150,7 @@ const escRe = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 export function tapForMana(c) {
   const s = st(); const p = me(); const d = def(c);
-  const abs = E.manaAbilitiesOf(s, c).filter(a => a.tap);
+  const abs = E.manaAbilitiesOf(s, c).filter(a => a.tap && (a.amount ?? 1) > 0);
   const cmdCi = DB.cards[s.players[p].commander]?.ci || [];
   const opts = [];
   abs.forEach(ab => { const cols = ab.identity ? cmdCi : ab.colors.length ? ab.colors : ['C']; cols.forEach(col => opts.push({ col, ab })); });

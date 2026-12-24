@@ -3,7 +3,7 @@
 import * as E from './engine.js';
 import * as A from './auto.js';
 import { def, isType, activatedAbilities, parseCost, shortName } from './cards.js';
-import { activationBase, usableAbilities, untappedMana } from './able.js';
+import { activationBase, usableAbilities, untappedMana, castLocked, mayAttack } from './able.js';
 
 export const isBot = (st, p) => !!st.players[p]?.bot;
 export const botSeats = st => st.players.map((x, i) => (x.bot && !x.lost ? i : -1)).filter(i => i >= 0);
@@ -15,11 +15,12 @@ const mine = (st, p, f = () => true) => st.bf.map(i => C(st, i)).filter(c => c &
 //   home: hold creatures back once this share of its life could be hit next turn; keep: how much of that it leaves open
 //   trade: when even trades are fine (1 = from the start, 4 = after about four rounds); swarm: extra attackers it wants before an all-in swing
 //   blockTrade: blocks that lose a creature worth up to this many times the attacker's value; counterAt: the spell value worth countering
+//   pair: a creature worth at least this much (and any commander) doesn't attack into two blockers that would beat it
 //   removeAt: how good a creature must be before a removal spell is used on it in a main phase; reserve: keep mana for a held counterspell
 const STYLES = {
-  timid: { home: 0.35, keep: 0.25, trade: 10, swarm: 5, blockTrade: 0.8, counterAt: 4, removeAt: 14, reserve: 7, wipeAt: 3 },
-  normal: { home: 0.6, keep: 0.5, trade: 4, swarm: 2, blockTrade: 1, counterAt: 5, removeAt: 11, reserve: 5, wipeAt: 8 },
-  aggressive: { home: 1, keep: 0.9, trade: 1, swarm: 1, blockTrade: 1.2, counterAt: 6, removeAt: 8.5, reserve: 0, wipeAt: 14 },
+  timid: { home: 0.35, keep: 0.25, trade: 10, swarm: 5, blockTrade: 0.8, pair: 0, counterAt: 4, removeAt: 14, reserve: 7, wipeAt: 3 },
+  normal: { home: 0.6, keep: 0.5, trade: 4, swarm: 2, blockTrade: 1, pair: 10, counterAt: 5, removeAt: 11, reserve: 5, wipeAt: 8 },
+  aggressive: { home: 1, keep: 0.9, trade: 1, swarm: 1, blockTrade: 1.2, pair: 15, counterAt: 6, removeAt: 8.5, reserve: 0, wipeAt: 14 },
 };
 const styleName = (st, p) => STYLES[st.players[p]?.style] ? st.players[p].style : 'normal';
 const style = (st, p) => STYLES[styleName(st, p)];
@@ -42,44 +43,88 @@ const boardValue = (st, p) => mine(st, p).reduce((t, c) => t + cardValue(st, c),
 export function threat(st, o) { const pl = st.players[o]; return boardValue(st, o) + pl.life * 0.25 + (st.z[o].hand.length * 0.5); }
 
 // ---------------------------------------------------------------- answering decisions
-const HOSTILE = /destroy|exile|damage|deals?\b|fight|counter (?:target|which)|sacrifice|tap (?:target|which)|loses? .*life|-\d+\/-\d+|−|-X|gets? -|return .* to (?:its|their) owner|owner's (?:hand|library)|shuffle|into (?:its|their) library|top of (?:its|their)|bottom of|bounce|mill|infection|can't (?:block|attack)|loses all abilities|goad|steal|gain control|weakness|phases? out/i;
+const HOSTILE = /destroy|exile|damage|deals?\b|fight|counter (?:target|which)|sacrifice|\btap\b|stun counter|infection|steal|loses? .*life|-\d+\/-\d+|−|-X|gets? -|return .* to (?:its|their) owner|owner's (?:hand|library)|shuffle|into (?:its|their) library|top of (?:its|their)|bottom of|bounce|mill|can't (?:block|attack)|loses all abilities|goad|gain control|weakness|phases? out|a nonland permanent, or a card in a graveyard/i;
 const dmgIn = txt => { const m = /(\d+) damage/i.exec(txt || ''); return m ? +m[1] : 0; };
 function hostile(prompt, title) { return HOSTILE.test(prompt || '') || (!prompt && HOSTILE.test(title || '')); }
 
-function pickTargets(st, p, g, taken, title, optional) {
+function pickTargets(st, p, g, taken, title, optional, it) {
   const prompt = g.prompt || '';
   if (/phase out/i.test(prompt)) return g.options.filter(o => o.kind === 'card' && C(st, o.id)?.ctrl === p && !E.isLand(C(st, o.id))).slice(0, g.max).map(o => ({ kind: o.kind, id: o.id })); // saving its own things
   let opts = g.options.filter(o => !taken.some(t => t.id === o.id && t.kind === o.kind));
+  const pw = /power greater than which|creatures with less power/.exec(prompt);
+  if (pw) { const less = /less/.test(pw[0]); const gain = o => { const x = E.pt(st, C(st, o.id))[0]; return lossGain(st, p, c => E.isCreature(st, c) && (less ? E.pt(st, c)[0] < x : E.pt(st, c)[0] > x)); }; return opts.sort((a, b) => gain(b) - gain(a)).slice(0, 1).map(o => ({ kind: o.kind, id: o.id })); }
   const want = Math.max(g.min, Math.min(g.max, 1));
   const host = hostile(prompt, title);
   const owner = o => o.kind === 'player' ? +o.id : o.kind === 'spell' ? (st.stack.find(s => s.id === o.id)?.ctrl) : C(st, o.id)?.ctrl;
-  const dmg = dmgIn(prompt);
+  let dmg = dmgIn(prompt); const src = it && C(st, it.iid);
+  if (!dmg && src && /fight|equal to its power|damage equal/i.test(prompt + ' ' + (it.text || def(src).text || ''))) dmg = E.isCreature(st, src) ? E.pt(st, src)[0] : 0;
+  const hits = /damage/i.test(prompt);
   const moveFrom = /counter/i.test(prompt) && /from which/i.test(prompt);
+  const attacked = st.combat && st.turn.step === 'blockers' && st.turn.active !== p && !st.combat.blocksDone[p]; // removal used while being attacked goes on an attacker
   const score = o => {
     const own = owner(o) === p;
     if (moveFrom) { const c = C(st, o.id); if (!c || !own) return -999; const [, t] = E.pt(st, c); return t - 1 - (c.damage || 0) >= 1 ? 10 - cardValue(st, c) * 0.1 : -999; }
-    if (o.kind === 'player') { const pl = st.players[+o.id]; if (host) return own ? -100 : threat(st, +o.id) + (dmg && pl.life <= dmg ? 100 : 0) + (40 - pl.life) * 0.2; return own ? 50 : -100 - threat(st, +o.id); } // a gift goes to an opponent only when it must
-    if (o.kind === 'spell') return host ? (own ? -100 : 20) : (own ? 20 : -100);
+    if (o.kind === 'player') {
+      const pl = st.players[+o.id]; if (!host) return own ? 50 : -100 - threat(st, +o.id); // a gift goes to an opponent only when it must
+      if (own) return -100; if (dmg && pl.life <= dmg) return 300;
+      return hits ? dmg * 0.8 + (40 - pl.life) * 0.15 : threat(st, +o.id) + (40 - pl.life) * 0.2; // damage kills a good creature first
+    }
+    if (o.kind === 'spell') { const k = st.stack.findIndex(s => s.id === o.id); const s = st.stack[k]; return host ? (own ? -100 : 20 + spellThreat(st, p, s) + k * 0.1) : (own ? 20 : -100); }
     const c = C(st, o.id); if (!c) return -999; const v = cardValue(st, c);
     if (host) {
       if (own) return -v - 50;
+      if (c.zone === 'graveyard') return v; // graveyard targets: just the best card
       let s = v; if (dmg && E.isCreature(st, c)) { const [, t] = E.pt(st, c); s += (t - c.damage <= dmg) ? 20 : -15; }
-      if (c.zone === 'graveyard') s = v; // graveyard targets: just the best card
+      if (E.kwOf(st, c).has('indestructible') && /destroy/i.test(prompt)) s -= 60;
+      if (attacked && +st.combat.attackers[c.iid] === p) s += 60 + dmgOf(st, c);
       return s;
     }
     if (c.zone === 'graveyard') return own ? v + 10 : v; // reanimation and the like: the best card, ours first
-    return own ? v + 10 : -v - 10;
+    return own ? v + 10 + (/\+1\/\+1|attacks/.test(prompt) && st.turn.active === p && canAttack(st, c) ? 3 : 0) : -100 - v; // never help an opponent's creature unless it must
   };
   opts = opts.slice().sort((a, b) => score(b) - score(a));
   const good = opts.filter(o => score(o) > -40);
-  const pickN = g.max > 1 && !host ? Math.min(g.max, good.length) : want;
+  const pickN = g.max > 1 && !host ? Math.min(g.max, good.length) : g.max > 1 && g.min === 0 && host && !/up to one/i.test(prompt) ? Math.min(g.max, good.length) : want;
   if (optional && good.length < g.min) return [];
-  let chosen = (good.length >= g.min ? good : opts).slice(0, Math.max(g.min, Math.min(pickN, good.length)));
+  let chosen = good.slice(0, Math.max(g.min, Math.min(pickN, good.length)));
   if (chosen.length < g.min) chosen = opts.slice(0, g.min);
   return chosen.map(o => ({ kind: o.kind, id: o.id }));
 }
+// ---- effects that hit many things at once: what each side would lose
+const toughLeft = (st, c) => E.pt(st, c)[1] - (c.damage || 0); const cre = (st, c) => E.isCreature(st, c); const nonland = c => !E.isLand(c);
+const swamps = (st, p) => mine(st, p, c => /Swamp/.test(def(c).type || '')).length;
+const breaks = (st, c) => !E.kwOf(st, c).has('indestructible');
+export const WIPES = {
+  'Damning Verdict': (st, p, x) => c => cre(st, c) && breaks(st, c) && !Object.values(c.counters || {}).some(v => v > 0),
+  'Ultimate Magic: Meteor': st => c => cre(st, c) && breaks(st, c) && toughLeft(st, c) <= 7, 'Vanquish the Horde': st => c => cre(st, c) && breaks(st, c), 'Decree of Pain': st => c => cre(st, c) && breaks(st, c), 'Final Judgment': st => c => cre(st, c),
+  'Ruinous Ultimatum': (st, p) => c => nonland(c) && c.ctrl !== p && breaks(st, c), 'Exterminatus': (st, p) => c => nonland(c) && (c.ctrl !== p || breaks(st, c)), 'Hour of Reckoning': st => c => cre(st, c) && !c.token && breaks(st, c),
+  'Martial Coup': (st, p, x) => c => x >= 5 && cre(st, c) && breaks(st, c), 'Mutilate': (st, p) => c => cre(st, c) && toughLeft(st, c) <= swamps(st, p), 'Their Name Is Death': st => c => cre(st, c) && !E.isArtifactNow(st, c) && breaks(st, c),
+  'Blasphemous Act': st => c => cre(st, c) && breaks(st, c) && toughLeft(st, c) <= 13, 'Blight Grenade': st => c => cre(st, c) && toughLeft(st, c) <= 3, 'Let the Galaxy Burn': (st, p, x) => c => cre(st, c) && breaks(st, c) && c.enteredTurn !== st.turn.n && toughLeft(st, c) <= x + 2, 'Starstorm': (st, p, x) => c => cre(st, c) && breaks(st, c) && toughLeft(st, c) <= x,
+  'Bane of Progress': st => c => (E.isArtifactNow(st, c) || isType(def(c), 'Enchantment')) && breaks(st, c), 'The Flesh Is Weak': (st, p) => c => cre(st, c) && !E.isArtifactNow(st, c) && c.ctrl !== p && toughLeft(st, c) <= 1,
+};
+export const MODAL_WIPES = new Set(['Farewell', 'Austere Command', 'Cleansing Nova', 'Crux of Fate']); const POWER_WIPES = { 'Fell the Mighty': (a, b) => a > b, 'Mandate of Abaddon': (a, b) => a < b };
+// what the hardest-hit opponent loses, plus part of what the others lose, minus its own losses
+function lossGain(st, p, dies) { const by = {}; for (const i of st.bf) { const c = C(st, i); if (c && dies(c)) by[c.ctrl] = (by[c.ctrl] || 0) + (E.isCreature(st, c) ? cardValue(st, c) : (def(c).cmc || 0) * 1.6); } const o = opps(st, p).map(q => by[q] || 0).sort((a, b) => b - a); return (o[0] || 0) + 0.35 * o.slice(1).reduce((t, v) => t + v, 0) - 1.1 * (by[p] || 0); }
+function labelGain(st, p, label) {
+  const l = label || ''; if (/graveyards/.test(l)) return 1; const ex = /^Exile/.test(l); const mv = c => E.mvOf(c); const dragon = c => /Dragon/.test(def(c).type || '');
+  const m3 = /mana value (\d+) or (less|greater)/.exec(l);
+  return lossGain(st, p, c => (ex || breaks(st, c)) && ((/artifacts/.test(l) && E.isArtifactNow(st, c)) || (/enchantments/.test(l) && isType(def(c), 'Enchantment')) || (/creatures/i.test(l) && cre(st, c) && (!m3 || (m3[2] === 'less' ? mv(c) <= +m3[1] : mv(c) >= +m3[1])) && (!/Dragon/.test(l) || (/non-Dragon/.test(l) ? !dragon(c) : dragon(c))))));
+}
+// null when the card isn't a mass effect; otherwise how good it would be now
+function wipeGain(st, p, c, x) {
+  const n = def(c).name; if (WIPES[n]) return lossGain(st, p, WIPES[n](st, p, x));
+  if (MODAL_WIPES.has(n)) { const g = (def(c).text || '').split('\n').filter(l => l.startsWith('•')).map(l => labelGain(st, p, l.replace(/^•\s*/, '').replace(/\.$/, ''))).sort((a, b) => b - a); return n === 'Farewell' ? g.filter(v => v > 0).reduce((t, v) => t + v, 0) : n === 'Austere Command' ? g[0] + g[1] : g[0]; }
+  if (POWER_WIPES[n]) { const f = POWER_WIPES[n]; const from = n === 'Fell the Mighty' ? st.bf.map(i => C(st, i)).filter(k => cre(st, k)) : creatures(st, p); return Math.max(-99, ...from.map(t => { const pw = E.pt(st, t)[0]; return lossGain(st, p, k => cre(st, k) && breaks(st, k) && f(E.pt(st, k)[0], pw)); })); }
+  return null;
+}
 
 function leastValuable(st, ids, n) { return ids.slice().sort((a, b) => cardValue(st, C(st, a)) - cardValue(st, C(st, b))).slice(0, n); }
+// Discarding: keep lands while it's short of them, and let go of what it can't cast soon.
+function discardPicks(st, p, ids, n) {
+  const lands = mine(st, p, E.isLand).length; const inHand = st.z[p].hand.filter(i => isType(def(C(st, i)), 'Land')).length;
+  const keep = i => { const c = C(st, i), d = def(c); if (isType(d, 'Land')) return lands + inHand <= 5 ? 20 : lands < 6 ? 6 : 1; return 5 + (d.cmc || 0) * 0.6 - Math.max(0, (d.cmc || 0) - lands - 1) * 2 + (lands < 4 && /search your library for .*land/i.test(d.text || '') ? 10 : 0) + (isType(d, 'Artifact') && /^\{T\}: Add/m.test(d.text || '') && lands < 5 ? 8 : 0); };
+  return ids.slice().sort((a, b) => keep(a) - keep(b)).slice(0, n);
+}
 function mostValuable(st, ids, n) { return ids.slice().sort((a, b) => cardValue(st, C(st, b)) - cardValue(st, C(st, a))).slice(0, n); }
 const BAD_PICK = /sacrifice|discard|put .* on the bottom|bottom of|destroy (?:one|a|it)|exile .* (?:from your|you control)|to (?:lose|give)|loses?/i;
 function favouriteColor(st, p) {
@@ -95,11 +140,12 @@ export function answerDecision(st, p, d) {
   const s = d.spec || {};
   if (d.kind === 'announce') {
     if (s.type === 'targets') {
-      const taken = []; const tg = s.groups.map(g => { const ex = g.distinct != null ? (taken[g.distinct] || []) : []; const r = pickTargets(st, p, g, ex, d.title, s.optional); taken.push(r); return r; });
+      const taken = []; const tg = s.groups.map(g => { const ex = g.distinct != null ? (taken[g.distinct] || []) : []; const r = pickTargets(st, p, g, ex, d.title, s.optional, st.stack.find(x => x.id === d.itemId)); taken.push(r); return r; });
       if (s.optional && s.groups.some((g, i) => tg[i].length < Math.min(g.min, g.options.length))) return { tg: s.groups.map(() => []) }; // a "may" we'd rather skip
       return { tg };
     }
     if (s.type === 'mode') {
+      if (s.options.every(o => /^(?:Destroy|Exile) all /.test(o.label || ''))) { const r = s.options.map(o => ({ v: o.v, g: labelGain(st, p, o.label) })).sort((a, b) => b.g - a.g); return { mode: r.slice(0, Math.max(s.min, Math.min(s.max, r.filter(x => x.g > 0).length))).map(x => x.v) }; }
       const it = st.stack.find(x => x.id === d.itemId); const good = it ? A.workingModes(st, it) : [];
       const order = [...s.options.filter(o => good.includes(o.v)), ...s.options.filter(o => !good.includes(o.v))].map(o => o.v);
       return { mode: order.slice(0, Math.max(1, s.min, Math.min(s.max || 1, s.max > 1 ? good.length : 1))) };
@@ -109,13 +155,18 @@ export function answerDecision(st, p, d) {
         const src = new Set(E.manaSources(st, p).map(m => m.iid)); const arts = s.options.slice().sort((a, b) => src.has(a) - src.has(b)); const canPay = n => { const cs = arts.slice(0, n).map(i => C(st, i)).filter(c => !c.tapped); cs.forEach(c => { c.tapped = true; }); try { return !!E.autoPay(st, p, parseCost(`{${n}}`), 0); } finally { cs.forEach(c => { c.tapped = false; }); } };
         let n = arts.length; while (n > s.min && !canPay(n)) n--; return { cost: arts.slice(0, n) };
       }
+      if (/discard/i.test(s.prompt || '')) return { cost: discardPicks(st, p, s.options, s.min) };
       return { cost: leastValuable(st, s.options, s.min) };
     }
     if (s.type === 'pick') return { cost: s.options[0].v };
     return {};
   }
   const prompt = s.prompt || '';
+  const life = st.players[p].life; let m;
   if (s.type === 'yesno') {
+    if ((m = /life total become (\d+)/.exec(prompt))) return life < +m[1];
+    if (/discard your hand and draw five/i.test(prompt)) return st.z[p].hand.length <= 3 && (life > 12 || st.stack[st.stack.length - 1]?.ctrl === p);
+    if ((m = /pay (\d+) life to create/i.exec(prompt))) return life - +m[1] >= 15 && +m[1] > 0;
     if (/(?:let|give) .* control|gain control of .*\?|pay \d+ life|lose \d+ life\b(?! instead)/i.test(prompt)) return false;
     if (/sacrifice a creature\? \(if you don't, you lose (\d+)/i.test(prompt)) { const n = +/lose (\d+)/i.exec(prompt)[1]; return n >= 4 && creatures(st, p).some(c => c.token || cardValue(st, c) < 4); }
     return true;
@@ -123,6 +174,10 @@ export function answerDecision(st, p, d) {
   if (s.type === 'cards') {
     const ids = s.options || []; const min = s.min || 0, max = s.max ?? ids.length;
     const optsMine = ids.every(i => { const c = C(st, i); return c && (c.zone === 'battlefield' ? c.ctrl === p : c.owner === p); });
+    if (/to keep\b|you keep\b/i.test(prompt)) return optsMine ? mostValuable(st, ids, Math.max(min, Math.min(max, ids.length))) : leastValuable(st, ids, Math.max(1, min)); // what stays: its own best, an opponent's worst
+    if ((m = /sacrifice .*, or lose (\d+) life/i.exec(prompt))) { const cheap = leastValuable(st, ids, 1); return cheap.length && (+m[1] >= life - 3 || +m[1] * (life < 15 ? 2 : 1) > cardValue(st, C(st, cheap[0]))) ? cheap : []; }
+    if (/paying life equal to its mana value/i.test(prompt)) { const ok = ids.filter(i => (def(C(st, i)).cmc || 0) <= life - 12 && (def(C(st, i)).cmc || 0) >= 3); return mostValuable(st, ok, Math.min(max, ok.length)); }
+    if (/discard/i.test(prompt) && ids.every(i => C(st, i)?.zone === 'hand')) return discardPicks(st, p, ids, min);
     if (BAD_PICK.test(prompt) && optsMine) return leastValuable(st, ids, min);
     if (/discard/i.test(prompt)) return leastValuable(st, ids, min);
     const n = Math.max(min, Math.min(max, ids.length));
@@ -148,7 +203,11 @@ export function answerDecision(st, p, d) {
     if (left > 0 && ids.length) out[ids[0]] = (out[ids[0]] || 0) + left;
     return out;
   }
-  if (s.type === 'arrange') return { top: s.cards };
+  if (s.type === 'arrange') { // scry and surveil: away with lands it has enough of, and spells it can't cast for a long time
+    const lands = mine(st, p, E.isLand).length + st.z[p].hand.filter(i => isType(def(C(st, i)), 'Land')).length; const away = (s.piles || []).find(x => x !== 'top'); const cards = s.cards || []; if (!away) return { top: cards };
+    const bad = i => { const d = def(C(st, i)); return isType(d, 'Land') ? lands >= 7 : lands <= 3 && (d.cmc || 0) >= 6; };
+    return { top: cards.filter(i => !bad(i)), [away]: cards.filter(bad) };
+  }
   return null;
 }
 
@@ -157,7 +216,8 @@ function mulliganMove(st, p) {
   const pl = st.players[p]; const hand = st.z[p].hand;
   const lands = hand.filter(i => isType(def(C(st, i)), 'Land')).length;
   const free = st.players.length >= 3 ? 1 : 0; const need = Math.max(0, pl.mull - free);
-  const keepable = pl.mull >= 2 || (lands >= 2 && lands <= 5) || (pl.mull >= 1 && lands >= 1 && lands <= 6);
+  const early = hand.filter(i => { const d = def(C(st, i)); return !isType(d, 'Land') && (d.cmc || 0) <= 2; }).length;
+  const keepable = pl.mull >= 2 || (lands >= (pl.mull === 0 && free && early < 2 ? 3 : 2) && lands <= 5) || (pl.mull >= 1 && lands >= 1 && lands <= 6);
   if (!keepable) return { t: 'mulligan' };
   // bottom: extra lands beyond four first, then the most expensive spells
   const ranked = hand.slice().sort((a, b) => { const da = def(C(st, a)), db = def(C(st, b)); const la = isType(da, 'Land'), lb = isType(db, 'Land');
@@ -166,12 +226,12 @@ function mulliganMove(st, p) {
 }
 
 // ---------------------------------------------------------------- casting
-const WIPE = /destroy all|exile all|each creature|all creatures get -|deals? \d+ damage to each creature|deals? X damage to each creature|return all/i;
-const REMOVAL = /(?:destroy|exile|tap|put|shuffles?) target [^.]*(?:creature|permanent)|owner of target [^.]*permanent|target (?:nonblack |nonartifact )?creature gets -|gets? -\d+\/-\d+|Exile any number of target creatures|Enchant creature an opponent controls/i;
+const WIPE = /destroy all|exile all|damage to each creature|all creatures get -/i;
+const REMOVAL = /(?:destroy|exile|tap|put|shuffles?) target [^.]*(?:creature|permanent)(?! card)|owner of target [^.]*permanent|target (?:nonblack |nonartifact )?creature gets -|gets? -\d+\/-\d+|Exile any number of target creatures|Enchant creature an opponent controls/i;
 // Cards that only do something at the right moment. Each is cast by respondMove, defendMove or trickMove, never just because there's mana.
 const COUNTERSPELLS = { "An Offer You Can't Refuse": {}, 'Deny the Witch': {}, 'Sublime Epiphany': {}, 'Hypnotic Sprite // Mesmeric Glare': { face: 1 }, 'Sister of Silence': { key: 'etb' } };
 const SAVERS = { 'Ultimate Magic: Holy': 'destroy', 'Protection Magic': 'destroy', 'Clever Concealment': 'any', 'And They Shall Know No Fear': 'destroy' };
-const WAITS = new Set([...Object.keys(COUNTERSPELLS).filter(n => !/Sister|Sprite/.test(n)), ...Object.keys(SAVERS), 'Aetherize', 'Darkness', 'Entrapment Maneuver', 'Grey Knight Paragon', 'Reverberate', 'Dark Ritual']);
+export const WAITS = new Set([...Object.keys(COUNTERSPELLS).filter(n => !/Sister|Sprite/.test(n)), ...Object.keys(SAVERS), 'Aetherize', 'Darkness', 'Entrapment Maneuver', 'Grey Knight Paragon', 'Reverberate', 'Dark Ritual']);
 const targetValue = (st, p, o) => { const c = o.kind === 'card' ? C(st, o.id) : null; if (!c || c.ctrl === p || c.zone !== 'battlefield') return 0; if (E.kwOf(st, c).has('indestructible')) return 1; return E.isCreature(st, c) ? cardValue(st, c) : (def(c).cmc || 0) * 1.6; };
 // the best thing an opponent has that this card could remove right now (0 when nothing)
 function removalValue(st, p, c, face) { const g = A.targetOptions(st, p, c, { face }); if (!g) return null; return Math.max(0, ...g.flatMap(x => x.options.map(o => targetValue(st, p, o)))); }
@@ -186,12 +246,13 @@ function reserveFor(st, p) {
   return best && untappedMana(st, p) >= best + 3 ? best : 0;
 }
 function castOptions(st, p, avoid) {
+  if (castLocked(st, p)) return [];
   const out = []; const S = style(st, p); const nm = styleName(st, p); const pl = st.players[p];
   const sorceryOk = st.turn.active === p && ['main1', 'main2'].includes(st.turn.step) && !st.stack.length;
   const myLands = mine(st, p, E.isLand).length; const reserve = reserveFor(st, p); const mana = untappedMana(st, p);
   const cands = [...st.z[p].hand, ...st.z[p].command].map(i => [i, def(C(st, i)).layout === 'adventure' ? { face: 0 } : {}]);
   for (const i of st.z[p].hand) { const d = def(C(st, i)); if (d.layout === 'adventure' && d.faces) cands.push([i, { face: 1 }]); }
-  for (const i of st.z[p].graveyard) if (/^Flashback \{/m.test(def(C(st, i)).text || '')) cands.push([i, { alt: 'flashback' }]);
+  for (const i of st.z[p].graveyard) if (/^Flashback \{/m.test(def(C(st, i)).text || '') || (st.pastInFlames?.[p] === st.turn.n && /^(?:Instant|Sorcery)/.test(def(C(st, i)).type || ''))) cands.push([i, { alt: 'flashback' }]);
   for (const i of st.z[p].exile) if (C(st, i).onAdventure) cands.push([i, { face: 0 }]);
   for (const [iid, o] of cands) {
     const c = C(st, iid); const d = def(c); if (!d || isType(d, 'Land') || avoid?.has(iid)) continue;
@@ -201,28 +262,43 @@ function castOptions(st, p, avoid) {
     if (/^Add \{/m.test(txt) && !/Creature/.test(type)) continue; // rituals: not worth it without a plan for the mana
     let cost; try { cost = E.spellCost(st, p, c, o); } catch { continue; }
     let x = 0;
-    if (cost.X) { const avail = mana - (cost.generic + cost.W + cost.U + cost.B + cost.R + cost.G + cost.C); x = Math.max(0, Math.floor(avail / Math.max(1, cost.X))); if (x < (/Draw X|Starstorm/i.test(txt + d.name) ? 2 : 1)) continue; }
-    const pay = E.autoPay(st, p, cost, x, 0); if (!pay) continue;
-    if (A.targetProblem(st, p, c, { face: o.face })) continue;
+    if (cost.X) { const avail = mana - (cost.generic + cost.W + cost.U + cost.B + cost.R + cost.G + cost.C); x = Math.max(0, Math.floor(avail / Math.max(1, cost.X))); }
+    const minX = cost.X ? (/Draw X|Starstorm/i.test(txt + d.name) ? 2 : 1) : 0; let pay = null; for (; x >= minX; x--) { pay = E.autoPay(st, p, cost, x, 0); if (pay || !cost.X) break; } if (!pay || x < minX) continue;
+    const extras = {}; // spare mana into copies, counters or a stronger version
+    const squad = /^Squad \{(\d)\}/m.exec(d.text || ''), multi = /Multikicker \{(\d)\}/.exec(d.text || ''), kick = /^Kicker (\{[^ ]+\})/m.exec(d.text || ''), over = !o.alt && /^Overload (\{[^ ]+\})/m.exec(d.text || '');
+    if (squad || multi) { const each = +(squad || multi)[1]; for (let n = Math.min(8, Math.floor(mana / each)); n > 0; n--) { const p2 = E.autoPay(st, p, cost, x, n * each); if (p2) { pay = p2; if (squad) extras.squad = n; else extras.extraCounters = { charge: n }; break; } } }
+    if (multi && !extras.extraCounters) continue;
+    if (kick) { const k = parseCost(kick[1]); const c2 = { ...cost, generic: cost.generic + k.generic }; for (const q of ['W', 'U', 'B', 'R', 'G', 'C']) c2[q] += k[q]; const p2 = E.autoPay(st, p, c2, x, 0); if (p2) { pay = p2; extras.kicked = true; } }
+    if (over) { let p2 = null; try { p2 = E.autoPay(st, p, E.spellCost(st, p, c, { alt: 'overload' }), 0, 0); } catch { } const n = st.bf.filter(i => C(st, i).ctrl !== p && E.isArtifactNow(st, C(st, i))).length; if (p2 && n >= 3) { pay = p2; extras.alt = 'overload'; } }
+    if (extras.alt !== 'overload' && A.targetProblem(st, p, c, { face: o.face })) continue;
     const isCre = /Creature/.test(type); const cmc = f ? parseCost(f.mana_cost).generic + ['W', 'U', 'B', 'R', 'G'].reduce((t, k) => t + parseCost(f.mana_cost)[k], 0) : (d.cmc || 0);
-    let score = cmc + x + (c.isCmd ? 4 : 0) + (isCre ? 2 : 0) + (nm === 'aggressive' && isCre && (d.kw || []).includes('Haste') ? 2 : 0);
+    let score = cmc + x + (extras.squad || 0) * 2 + (extras.kicked ? 5 : 0) + (c.isCmd ? 4 : 0) + (isCre ? 2 : 0) + (nm === 'aggressive' && isCre && (d.kw || []).includes('Haste') ? 2 : 0);
     if (/search your library for .*land/i.test(txt)) score += 3 - Math.min(3, Math.floor(myLands / 3));
+    // mana rocks first in the early rounds: they pay for themselves
+    if (isType(d, 'Artifact') && !isCre && /^\{T\}(?:, [^:]*)?: Add/m.test(d.text || '') && st.turn.n <= 6 * st.players.length) score += d.name === 'Sol Ring' ? 40 : cmc <= 3 ? 14 : 4;
+    if (/lose life equal to (?:that card's|its) mana value/i.test(txt)) { const best = Math.max(0, ...st.players.flatMap((_, q) => st.z[q].graveyard).map(i => C(st, i)).filter(k => isType(def(k), 'Creature')).map(k => def(k).cmc || 0)); if (best < 3 || best >= pl.life - 5) continue; }
+    if (d.name === 'Past in Flames' && !st.z[p].graveyard.some(i => { const k = C(st, i), kd = def(k); return /^(?:Instant|Sorcery)/.test(kd.type || '') && k.iid !== c.iid && !WAITS.has(kd.name) && (kd.cmc || 0) + manaOf(pay) <= mana; })) continue;
     if (/^(?:Instant|Sorcery)/.test(type) || /Enchant creature an opponent/.test(txt)) {
       const modes = A.probeModes(st, p, c); if (modes && !modes.length) continue;
-      if (REMOVAL.test(txt) && !WIPE.test(txt)) { const v = removalValue(st, p, c, o.face); if (v != null && v < S.removeAt) continue; score += 3; } // saved for something that matters
+      if (REMOVAL.test(txt) && !WIPE.test(txt) && !extras.alt) { const v = removalValue(st, p, c, o.face); if (v != null && v < S.removeAt) continue; score += 3; } // saved for something that matters
       if (/for each creature you control with a \+1\/\+1 counter/.test(txt) && creatures(st, p).filter(k => k.counters['+1/+1'] > 0).length < 2) continue;
       if (/greatest power among creatures you control/.test(txt) && Math.max(0, ...creatures(st, p).map(k => E.pt(st, k)[0])) < 3) continue;
       if (/discard a card\./i.test(txt) && /additional cost/.test(txt) && st.z[p].hand.length < 2) continue;
       if (/Discard your hand/.test(txt) && st.z[p].hand.length > 3) continue;
     }
-    if (WIPE.test(txt)) { const me = creatures(st, p).reduce((t, k) => t + cardValue(st, k), 0); const them = opps(st, p).reduce((t, q) => t + creatures(st, q).reduce((u, k) => u + cardValue(st, k), 0), 0); if (them < me + S.wipeAt) { if (!isCre) continue; } else score += 4; }
+    const wg = wipeGain(st, p, c, x);
+    if (wg != null) {
+      if (d.name === 'Martial Coup' && x < 5) score = x * 1.5;
+      else if (isCre) { if (wg < 0) score -= 6; else score += 2; if (wg < -8) continue; }
+      else if (wg < S.wipeAt + 4) continue; else score += 6;
+    }
     if (/draws? (?:a|two|three|four|X) cards?/i.test(txt) && !isCre && st.turn.step === 'main1') score -= 1;
     if (reserve && score < S.reserve + 3 && mana - manaOf(pay) < reserve) continue; // keep the counterspell up instead
-    out.push({ iid, x, pay, score, ...o });
+    out.push({ iid, x, pay, score, ...o, ...extras });
   }
   return out.sort((a, b) => b.score - a.score);
 }
-const castAct = k => ({ t: 'cast', iid: k.iid, x: k.x || undefined, pay: k.pay, face: k.face, alt: k.alt });
+const castAct = k => ({ t: 'cast', iid: k.iid, x: k.x || undefined, pay: k.pay, face: k.face, alt: k.alt, squad: k.squad, kicked: k.kicked, extraCounters: k.extraCounters });
 
 // ---------------------------------------------------------------- playing at other times
 const stackDef = s => def({ name: s.src }) || {};
@@ -231,13 +307,13 @@ const targetsOf = s => (s.tg || []).flat().filter(Boolean);
 function spellThreat(st, p, s) {
   const d = stackDef(s); const txt = d.text || ''; let v = (d.cmc || 0) + (s.x || 0) * 0.5;
   if (st.cards[s.iid]?.isCmd) v += 2;
-  if (/^(?:Instant|Sorcery)/.test(d.type || '') && WIPE.test(txt)) v += creatures(st, p).reduce((t, c) => t + cardValue(st, c), 0) * 0.4;
+  if (WIPES[d.name] || MODAL_WIPES.has(d.name)) v += creatures(st, p).reduce((t, c) => t + cardValue(st, c), 0) * 0.4;
   for (const t of targetsOf(s)) if (t.kind === 'card' && C(st, t.id)?.ctrl === p && C(st, t.id).zone === 'battlefield' && HOSTILE.test(txt)) v += cardValue(st, C(st, t.id)) * 0.5;
   return v;
 }
 // Something of an opponent's is on the stack: counter it, or protect what it's about to destroy.
 function respondMove(st, p, avoid) {
-  const s = st.stack[st.stack.length - 1]; if (!s || s.ctrl === p || s.ctrl == null || st.over) return null;
+  const s = st.stack[st.stack.length - 1]; if (!s || s.ctrl === p || s.ctrl == null || st.over || castLocked(st, p)) return null;
   const S = style(st, p); const txt = s.kind === 'spell' ? (s.face != null && stackDef(s).faces ? stackDef(s).faces[s.face].oracle_text : stackDef(s).text) || '' : s.text || '';
   if (s.kind === 'spell' && spellThreat(st, p, s) >= S.counterAt && !/can't be countered/.test(txt)) {
     const opts = [];
@@ -259,6 +335,7 @@ function respondMove(st, p, avoid) {
 }
 // It's being attacked and hasn't blocked yet: the moment for a defensive instant.
 function defendMove(st, p, avoid) {
+  if (castLocked(st, p)) return null;
   const S = style(st, p); const all = Object.keys(st.combat.attackers).map(i => C(st, i)).filter(c => c?.zone === 'battlefield' && c.ctrl !== p); const at = all.filter(c => +st.combat.attackers[c.iid] === p); if (!at.length) return null;
   const life = st.players[p].life; const blocks = planBlocks(st, p); const stopped = new Set(Object.values(blocks));
   const through = at.filter(a => !stopped.has(a.iid)).reduce((t, a) => t + dmgOf(st, a), 0); const danger = through >= life ? 2 : through >= life * 0.4 ? 1 : 0;
@@ -290,13 +367,16 @@ function trickMove(st, p, avoid) {
 function landToPlay(st, p, avoid) {
   const pl = st.players[p]; if (st.turn.active !== p || !['main1', 'main2'].includes(st.turn.step) || st.stack.length || pl.landDrops >= E.landLimit(st, p)) return null;
   const lands = st.z[p].hand.filter(i => isType(def(C(st, i)), 'Land') && !avoid?.has(i)); if (!lands.length) return null;
-  const need = new Set(st.z[p].hand.flatMap(i => def(C(st, i)).colors || []));
-  const score = i => { const d = def(C(st, i)); const t = d.text || ''; let s = 0; if (/enters (?:the battlefield )?tapped/i.test(t)) s -= 2; for (const k of d.produces || []) if (need.has(k)) s += 1; if (/Basic/.test(d.type || '')) s += 0.5; return s; };
+  const have = new Set(mine(st, p, E.isLand).flatMap(c => def(c).produced || [])); const need = new Set(st.z[p].hand.concat(st.z[p].command).flatMap(i => def(C(st, i)).colors || []));
+  const slow = i => /enters (?:the battlefield )?tapped/i.test(def(C(st, i)).text || '') && !/unless|you may/i.test(def(C(st, i)).text || '');
+  // if an untapped land doesn't let it cast anything more this turn, this is the time for a tapped one
+  const m = untappedMana(st, p); const helps = st.z[p].hand.concat(st.z[p].command).some(i => { const d = def(C(st, i)); if (isType(d, 'Land')) return false; try { const k = E.spellCost(st, p, C(st, i)); const n = k.generic + k.W + k.U + k.B + k.R + k.G + k.C; return n === m + 1 || (n <= m && !E.autoPay(st, p, k, 0, 0)); } catch { return false; } });
+  const score = i => { const d = def(C(st, i)); let s = slow(i) ? (helps ? -6 : 4) : 0; for (const k of d.produced || []) if (need.has(k)) s += have.has(k) ? 0.6 : 2.5; if (/Basic/.test(d.type || '')) s += 0.3; if (d.name === 'Temple of the False God' && mine(st, p, E.isLand).length < 4) s -= 5; return s; };
   return lands.sort((a, b) => score(b) - score(a))[0];
 }
 function equipMove(st, p, avoid) {
-  const crs = creatures(st, p); if (!crs.length) return null;
-  for (const eq of mine(st, p, c => /Equipment/.test(def(c).type || ''))) {
+  const crs = creatures(st, p).filter(c => !E.cantTarget(st, c, p)); if (!crs.length) return null;
+  for (const eq of mine(st, p, c => /Equipment/.test(def(c).type || '')).sort((a, b) => /shroud/.test(def(a).text || '') - /shroud/.test(def(b).text || ''))) { // whatever gives shroud goes on last
     if (avoid?.has(eq.iid) || (eq.attachedTo && C(st, eq.attachedTo)?.zone === 'battlefield' && C(st, eq.attachedTo).ctrl === p)) continue;
     const ab = activatedAbilities(def(eq)).find(a => a.keyword === 'Equip' && !/^Equip legendary/.test(a.text || '')); if (!ab) continue;
     const best = crs.slice().sort((a, b) => cardValue(st, b) - cardValue(st, a))[0];
@@ -386,15 +466,31 @@ function otherMove(st, p, avoid, step) {
 }
 // ---------------------------------------------------------------- combat
 function canAttack(st, c) { if (c.tapped || !E.isCreature(st, c)) return false; const k = E.kwOf(st, c); if (k.has('defender') || /can't attack/i.test(def(c).text || '') && !/can't attack you/i.test(def(c).text || '')) return false; return !c.sick || k.has('haste'); }
-function blockersOf(st, o, attacker) { return creatures(st, o).filter(b => !b.tapped && !A.blockProblem(st, b, attacker)); }
+function blockersOf(st, o, attacker) {
+  const cs = creatures(st, o).filter(b => !b.tapped); const pw = cs.reduce((t, c) => t + Math.max(0, E.pt(st, c)[0]), 0);
+  const crewed = mine(st, o, c => /Vehicle/.test(def(c).type || '') && !c.tapped && !E.isCreature(st, c) && +(/^Crew (\d+)/m.exec(def(c).text || '') || [])[1] <= pw); // a Vehicle they could still crew
+  return [...cs, ...crewed].filter(b => !A.blockProblem(st, b, attacker));
+}
+// The two best blockers together: does this attack lose more than it takes?
+function badDouble(st, a, bl) {
+  if (bl.length < 2) return false; const two = bl.slice().sort((x, y) => (E.kwOf(st, y).has('deathtouch') ? 99 : E.pt(st, y)[0]) - (E.kwOf(st, x).has('deathtouch') ? 99 : E.pt(st, x)[0])).slice(0, 2);
+  if (survivesAll(st, a, two)) return false; const dt = E.kwOf(st, a).has('deathtouch'); let d = E.pt(st, a)[0], got = 0;
+  for (const b of two.slice().sort((x, y) => cardValue(st, y) - cardValue(st, x))) { const need = dt ? 1 : Math.max(1, E.pt(st, b)[1] - (b.damage || 0)); if (d >= need && !E.kwOf(st, b).has('indestructible')) { got += cardValue(st, b); d -= need; } }
+  return got < cardValue(st, a);
+}
 function survives(st, a, b) { // does a survive being blocked by / blocking b?
   const ka = E.kwOf(st, a), kb = E.kwOf(st, b); const [, ta] = E.pt(st, a); const [pb] = E.pt(st, b);
   if (ka.has('indestructible')) return true; if (pb <= 0) return true;
   if (kb.has('deathtouch')) return false;
-  if ((ka.has('first strike') || ka.has('double strike')) && !kb.has('first strike') && !kb.has('double strike') && kills(st, a, b)) return true;
+  if ((ka.has('first strike') || ka.has('double strike')) && !kb.has('first strike') && !kb.has('double strike') && couldKill(st, a, b, true)) return true;
   return pb < ta - (a.damage || 0);
 }
-function kills(st, a, b) { const ka = E.kwOf(st, a), kb = E.kwOf(st, b); const [pa] = E.pt(st, a); const [, tb] = E.pt(st, b); if (kb.has('indestructible') || pa <= 0) return false; if (ka.has('deathtouch')) return true; return pa * (ka.has('double strike') ? 2 : 1) >= tb - (b.damage || 0); }
+function kills(st, a, b) {
+  const ka = E.kwOf(st, a), kb = E.kwOf(st, b);
+  if (kb.has('first strike') || kb.has('double strike')) if (!ka.has('first strike') && !ka.has('double strike') && !ka.has('indestructible') && couldKill(st, b, a, true)) return false; // it would die before dealing damage
+  return couldKill(st, a, b);
+}
+function couldKill(st, a, b, once) { const ka = E.kwOf(st, a), kb = E.kwOf(st, b); const [pa] = E.pt(st, a); const [, tb] = E.pt(st, b); if (kb.has('indestructible') || pa <= 0) return false; if (ka.has('deathtouch')) return true; return pa * (ka.has('double strike') && !once ? 2 : 1) >= tb - (b.damage || 0); }
 
 // Creatures that must attack (goaded, Khârn, Knight Rampager, Ravener's target) go in even if the plan left them home.
 function withRequirements(st, p, atk) {
@@ -418,7 +514,10 @@ function survivesAll(st, a, bl) {
 function grudge(st, p, os) {
   const pl = st.players[p]; const nm = styleName(st, p);
   if (nm === 'timid') return pl.hitBy && os.includes(pl.hitBy.p) && st.turn.n - pl.hitBy.turn <= 2 * st.players.length ? pl.hitBy.p : null;
-  if (nm === 'aggressive') { const last = (pl.hit?.ps || []).filter(o => os.includes(o)); const pool = last.length ? last : os; return pool.slice().sort((a, b) => st.players[a].life - st.players[b].life || threat(st, b) - threat(st, a))[0] ?? null; }
+  if (nm === 'aggressive') {
+    const mineAtk = creatures(st, p).filter(c => canAttack(st, c)); const open = o => { const nb = creatures(st, o).filter(b => !b.tapped).length; const free = mineAtk.filter(a => !blockersOf(st, o, a).length); return free.reduce((t, a) => t + dmgOf(st, a), 0) + mineAtk.filter(a => !free.includes(a)).map(a => dmgOf(st, a)).sort((x, y) => y - x).slice(nb).reduce((t, v) => t + v, 0); };
+    const near = os.map(o => [o, st.players[o].life / Math.max(1, open(o))]).filter(x => x[1] <= 2).sort((a, b) => a[1] - b[1])[0]; if (near) return near[0]; // someone it can finish within two turns
+    const last = (pl.hit?.ps || []).filter(o => os.includes(o)); const pool = last.length ? last : os; return pool.slice().sort((a, b) => st.players[a].life - st.players[b].life || threat(st, b) - threat(st, a))[0] ?? null; }
   return null;
 }
 export function planAttack(st, p) {
@@ -440,7 +539,9 @@ export function planAttack(st, p) {
     if (keep.has(a.iid)) continue;
     let best = null, bestS = -1e9;
     for (const o of os) {
+      if (!mayAttack(st, a, o)) continue;
       const bl = blockersOf(st, o, a);
+      if ((a.isCmd || cardValue(st, a) >= S.pair) && badDouble(st, a, bl)) continue;
       const safe = bl.every(b => survives(st, a, b) || (kills(st, a, b) && (late || cardValue(st, b) >= cardValue(st, a) * (S.trade > 5 ? 1.5 : 1))));
       const evasive = bl.length === 0 || (bl.length === 1 && E.kwOf(st, a).has('menace'));
       if (!safe && !evasive) continue;
@@ -459,16 +560,21 @@ export function planAttack(st, p) {
     const through = pows.slice(nb).reduce((t, v) => t + v, 0); // assume they block our biggest
     const worth = through + (o === focus ? 6 : 0); if (through >= 5 && worth > swarmDmg) { swarm = o; swarmDmg = worth; }
   }
-  if (swarm != null) for (const a of avail) plan[a.iid] = swarm;
+  if (swarm != null) for (const a of avail) if (mayAttack(st, a, swarm) && !(a.isCmd && badDouble(st, a, blockersOf(st, swarm, a)))) plan[a.iid] = swarm;
   // a lethal swing beats everything: everyone who can attack goes, even if they block as well as they can
-  const all = attackers.filter(a => E.pt(st, a)[0] > 0);
-  for (const o of os) {
+  for (const o of os.slice().sort((x, y) => threat(st, y) - threat(st, x))) {
+    const all = attackers.filter(a => E.pt(st, a)[0] > 0 && mayAttack(st, a, o));
     const pl = st.players[o]; const free = all.filter(a => blockersOf(st, o, a).length === 0); const rest = all.filter(a => !free.includes(a)).map(a => dmgOf(st, a)).sort((x, y) => y - x);
     const nb = creatures(st, o).filter(b => !b.tapped).length; const sure = free.reduce((t, a) => t + dmgOf(st, a), 0);
     const cmd = free.find(a => a.isCmd && (pl.cmdDmg[a.iid] || 0) + dmgOf(st, a) >= 21);
     if (cmd) { plan[cmd.iid] = o; break; }
     if (sure >= pl.life) { for (const a of free) plan[a.iid] = o; break; }
-    if (sure + rest.slice(nb).reduce((t, v) => t + v, 0) >= pl.life && os.length === 1) { for (const a of all) plan[a.iid] = o; break; }
+    if (sure + rest.slice(nb).reduce((t, v) => t + v, 0) >= pl.life) {
+      // send as few as it takes when someone else is left to hit back
+      const go = [...free, ...all.filter(a => !free.includes(a)).sort((x, y) => dmgOf(st, y) - dmgOf(st, x))]; let use = go;
+      if (os.length > 1) for (let n = 1; n <= go.length; n++) { const part = go.slice(0, n); const f = part.filter(a => free.includes(a)).reduce((t, a) => t + dmgOf(st, a), 0); const r = part.filter(a => !free.includes(a)).map(a => dmgOf(st, a)).sort((x, y) => y - x).slice(nb).reduce((t, v) => t + v, 0); if (f + r >= pl.life) { use = part; break; } }
+      for (const a of use) plan[a.iid] = o; break;
+    }
   }
   return plan;
 }
@@ -524,6 +630,15 @@ export function planBlocks(st, p) {
   return blocks;
 }
 
+// Double-blocked: deal damage first to the best blocker it can kill.
+function damageOrder(st, p) {
+  for (const [ai, order] of Object.entries(st.combat.blockOrder || {})) {
+    const a = C(st, ai); if (!a || a.ctrl !== p || a.zone !== 'battlefield' || !order || order.length < 2) continue; const bl = order.map(i => C(st, i)).filter(b => b?.zone === 'battlefield'); const dt = E.kwOf(st, a).has('deathtouch'); const need = b => dt ? 1 : Math.max(1, E.pt(st, b)[1] - (b.damage || 0)); let left = E.pt(st, a)[0]; const first = [];
+    for (const b of bl.slice().sort((x, y) => cardValue(st, y) - cardValue(st, x))) if (need(b) <= left && !E.kwOf(st, b).has('indestructible')) { first.push(b); left -= need(b); }
+    const want = [...first, ...bl.filter(b => !first.includes(b))].map(b => b.iid); if (want.join() !== order.join()) return { t: 'reorderBlockers', attacker: ai, order: want };
+  }
+  return null;
+}
 // a mistake in the optional extras must never stop the game: it just skips that idea
 function safe(f) { try { return f(); } catch (e) { if (globalThis.__botErrors) globalThis.__botErrors.push(e); else console.error('computer idea failed', e); return null; } }
 
@@ -550,7 +665,7 @@ export function botMove(st, p, avoid) {
     return { a: { t: 'next' }, kind: 'step' };
   }
   if (step === 'attackers' && st.combat && !st.combat.declared) return { a: { t: 'declareAttackers', ...payForAttack(st, p, withRequirements(st, p, planAttack(st, p))) }, kind: 'combat' };
-  if (step === 'blockers' && st.combat) { if (E.defenders(st).some(x => !st.combat.blocksDone[x])) return null; const tr = safe(() => trickMove(st, p, avoid)); if (tr) return { a: tr, kind: 'play' }; return { a: { t: 'next' }, kind: 'step' }; }
+  if (step === 'blockers' && st.combat) { if (E.defenders(st).some(x => !st.combat.blocksDone[x])) return null; const tr = safe(() => trickMove(st, p, avoid)); if (tr) return { a: tr, kind: 'play' }; const od = safe(() => damageOrder(st, p)); if (od) return { a: od, kind: 'decide' }; return { a: { t: 'next' }, kind: 'step' }; }
   return { a: { t: 'next' }, kind: 'step' };
 }
 // how long the computer waits before each kind of move, so people can follow along (ms)

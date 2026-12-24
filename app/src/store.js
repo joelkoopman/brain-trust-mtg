@@ -94,14 +94,18 @@ export class GameController {
     const order = d ? [d.who] : st.players.map((_, i) => (st.turn.active + i) % st.players.length);
     for (const p of order) {
       if (!st.players[p]?.bot || st.players[p].lost) continue;
-      let m = null; try { m = botMove(st, p, this.botAvoid[p]); } catch (e) { console.error('computer move failed', e); }
+      let m = null; try { m = botMove(st, p, this.botAvoid[p]); } catch (e) { console.error('computer move failed', e); this.pauseBots('The computer hit a problem and stopped. Do its move by hand, or press Continue it to let it try again.'); return; }
       if (!m) continue;
       const seq = st.seq;
+      if (!['pass', 'next'].includes(m.a.t)) { // the same move over and over means it's stuck, even if the log keeps moving
+        const same = JSON.stringify([st.turn.n, p, m.a]); this.botSame = this.botSame?.k === same ? (this.botSame.seq === seq ? this.botSame : { k: same, n: this.botSame.n + 1, seq }) : { k: same, n: 1, seq };
+        if (this.botSame.n > 5) { this.botSame = null; this.pauseBots('The computer got stuck and stopped. Do its move by hand, or press Continue it to let it try again.'); return; }
+      }
       this.botT = setTimeout(async () => {
         this.botT = null;
         if (this.closed || this.state.seq !== seq || this.meta?.botsPaused) return this.botTick();
         const sig = this.botSig();
-        const key = await this.send({ ...m.a, p, after: seq, bot: true });
+        let key; try { key = await this.send({ ...m.a, p, after: seq, bot: true }); } catch (e) { console.error('computer move not saved', e); if (!this.closed && !this.botT) this.botT = setTimeout(() => this.botTick(), 3000); return; }
         this.botLast = { key, p, a: m.a, sig };
         if (this.lastAction()?.key === key) this.botCheckProgress();
       }, PACE[m.kind] || 800);

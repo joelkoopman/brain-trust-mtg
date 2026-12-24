@@ -152,5 +152,6 @@ export function autoTag(st, it) {
   if (!st.auto) return null;
   if (it.scriptError) return html`<span class="tag warn" title=${it.scriptError}>by hand (automation failed)</span>`;
   if (it.sc) { const need = A.announceNeed(st, it); return need ? html`<span class="tag auto pending">needs ${need.step === 'targets' ? 'targets' : need.step}</span>` : html`<span class="tag auto">automatic</span>`; }
+  if (it.kind === 'spell' && A.castIsScripted(it.src, def(st.cards[it.iid] || { name: it.src }))) return null; // an ordinary spell: nothing to do by hand
   return html`<span class="tag manual" title="This card isn't automated yet: do what it says with the card menus.">by hand</span>`;
 }

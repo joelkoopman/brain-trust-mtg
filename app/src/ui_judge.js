@@ -39,7 +39,7 @@ export function boardSummary(st, question) {
   });
   st.stack.forEach(s => s.src && names.add(s.src));
   const q = (question || '').toLowerCase();
-  for (const n of Object.keys(DB.cards)) { const s = shortName(n).toLowerCase(); if (s.length > 3 && q.includes(s)) names.add(n); }
+  for (const n of Object.keys(DB.cards)) { const s = shortName(n).toLowerCase(); if (s.length > 3 ? q.includes(s) : q.includes(n.toLowerCase())) names.add(n); }
   const texts = [...names].filter(n => DB.cards[n] || DB.tokens[n]).map(n => { const d = DB.cards[n] || Object.values(DB.tokens).find(t => t.name === n); return `${n} (${d.type}${d.power != null ? `, ${d.power}/${d.toughness}` : ''}): ${(d.text || '').replace(/\n/g, ' / ')}`; });
   const recent = st.log.slice(-25).map(l => l.msg);
   return `BOARD STATE\n${L.join('\n')}\n\nCARD TEXT\n${texts.join('\n').slice(0, 14000)}\n\nRECENT LOG\n${recent.join('\n')}`;

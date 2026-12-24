@@ -178,6 +178,7 @@ export function move(st, iid, to, opts = {}) {
   if (c.token && from === 'battlefield' && to !== 'battlefield') { delete st.cards[iid]; return; }
   if (c.token && to !== 'battlefield' && to !== 'stack') { delete st.cards[iid]; return; }
   c.zone = to; c.revealed = false; c.zc = (c.zc || 0) + 1;
+  if (st.auto) { c.onAdventure = false; if (from === 'battlefield' && to !== 'battlefield' && !c.token && c.copyOf) { c.copyOf = null; c.copyExcept = null; c.copyEot = null; c.origCopyOf = null; } } // a card that was a copy is itself again
   if (to === 'battlefield') {
     c.enteredTurn = st.turn.n; c.monstrous = false; c.copyOf = opts.copyOf ?? (c.token ? c.copyOf : null); c.copyExcept = opts.copyExcept ?? (c.token ? c.copyExcept : null);
     c.ctrl = opts.ctrl ?? c.ctrl ?? c.owner; c.tapped = !!opts.tapped; c.sick = true; c.damage = 0; c.dt = false; c.eot = []; c.mods = c.mods || [];
@@ -800,9 +801,11 @@ export function resolveTop(st, answers) {
     log(st, it.ctrl, `${it.src ? shortName(it.src) + ': ' : ''}${it.kind === 'trigger' ? 'trigger' : 'ability'} resolves`);
     if (it.auto?.draw) draw(st, it.auto.who, it.auto.draw);
     if (it.equip && it.target && st.auto && protectedFrom(st, C(st, it.target), C(st, it.iid))) log(st, it.ctrl, `${shortName(cname(st, it.target))} has protection from ${protectionOf(st, C(st, it.target)).label}, so the equip does nothing`);
+    else if (it.equip && it.target && st.auto && C(st, it.target) && cantTarget(st, C(st, it.target), it.ctrl)) log(st, it.ctrl, `${shortName(cname(st, it.target))} can't be targeted, so the equip does nothing`);
     else if (it.equip && it.target && C(st, it.iid)?.zone === 'battlefield' && C(st, it.target)?.zone === 'battlefield') { C(st, it.iid).attachedTo = it.target; log(st, it.ctrl, `${shortName(cname(st, it.iid))} attached to ${shortName(cname(st, it.target))}`); }
   }
 }
+export function cantTarget(st, c, by) { const k = kwOf(st, c); return k.has('shroud') || (c.ctrl !== by && k.has('hexproof')); }
 export function noteResolved(st, it, auto) {
   st.resolved = (st.resolved || []).slice(-6);
   st.resolved.push({ seq: st.seq, id: it.id, kind: it.kind, ctrl: it.ctrl, src: it.src, label: it.label, text: it.text, x: it.x, targets: it.targets, iid: it.iid, why: it.why, auto: !!auto });
@@ -827,7 +830,7 @@ export function spellAway(st, it) {
   c.zone = 'stack';
   if (c.exileOnResolve) { c.exileOnResolve = false; move(st, c.iid, 'exile', { noCmdRedirect: true }); return; }
   if (c.shuffleOnResolve) { c.shuffleOnResolve = false; move(st, c.iid, 'library'); shuffleArr(st.z[c.owner].library, ((st.actSeed >>> 0) ^ Math.imul(st.seq + 7, 2654435761)) >>> 0); log(st, c.owner, `${shortName(def(c).name)} is shuffled into ${pname(st, c.owner)}'s library`, { auto: true }); return; }
-  if (it.adventure) { move(st, c.iid, 'exile'); c.onAdventure = true; }
+  if (it.adventure) { move(st, c.iid, 'exile'); c.onAdventure = c.zone === 'exile'; }
   else if (it.flashback || it.rebound === false) move(st, c.iid, 'exile', { noCmdRedirect: true });
   else if (it.rebound) { move(st, c.iid, 'exile'); c.rebound = true; }
   else move(st, c.iid, 'graveyard');
@@ -881,6 +884,7 @@ function payMana(st, p, pay) {
   const pool = st.players[p].pool;
   for (const k in pay.pool || {}) pool[k] = Math.max(0, (pool[k] || 0) - pay.pool[k]);
   if (pay.life) lifeLoss(st, p, pay.life);
+  for (const k in pay.left || {}) pool[k] = (pool[k] || 0) + pay.left[k]; // what the sources made beyond the cost
 }
 export function mill(st, p, n, quiet) {
   const lib = st.z[p].library; const names = [];
@@ -1251,6 +1255,9 @@ export function manaAbilitiesOf(st, c) {
   if (c.zone !== 'battlefield') return abs;
   if (!st.auto) return planeMana(st, c, abs);
   if (d.name === 'Sceptre of Eternal Glory') { const names = {}; for (const b of st.bf) { const e = C(st, b); if (e && e.ctrl === c.ctrl && isLand(e)) names[def(e).name] = (names[def(e).name] || 0) + 1; } if (!Object.values(names).some(n => n >= 3)) abs = abs.filter(a => (a.amount || 1) < 3); }
+  if (d.name === 'Temple of the False God' && st.bf.filter(b => { const x = C(st, b); return x && x.ctrl === c.ctrl && isLand(x); }).length < 5) abs = [];
+  if (d.name === 'Spire of Industry' && !st.bf.some(b => { const x = C(st, b); return x && x.ctrl === c.ctrl && isArtifactNow(st, x); })) abs = abs.filter(a => !a.pain);
+  if (st.bf.some(b => { const x = C(st, b); return x && x.attachedTo === c.iid && def(x).name === 'Summoning Materia'; })) abs = [...abs, { tap: true, colors: ['G'], amount: 1 }];
   if (isLand(c)) {
     const bf = st.bf.map(b => C(st, b)).filter(Boolean);
     if (bf.some(e => def(e).name === 'Toxicrene')) return [{ tap: true, colors: ANY.slice(), amount: 1 }]; // all lands: any color, and nothing else
@@ -1278,18 +1285,33 @@ export function manaSources(st, p) {
       if (!ab.tap) return;
       const colors = ab.identity ? cmdCi.slice() : ab.colors.slice();
       if (!colors.length) colors.push('C');
-      const amount = ab.amount || 1;
+      const amount = ab.amount ?? 1; if (amount <= 0) return; // no counters yet: no mana
       const ovg = st.auto && isLand(c) && st.bf.some(b => { const e = C(st, b); return e && e.attachedTo === c.iid && def(e).name === 'Overgrowth'; }); // tapping it also adds {G}{G}
-      out.push({ iid: a, k, colors, amount, ovg, sacrifice: ab.sacrifice, pain: ab.pain && false, painColored: ab.pain, mill: ab.mill, payGeneric: ab.payGeneric, land: isLand(c), name: d.name });
+      out.push({ iid: a, k, colors, amount, ovg, sacrifice: ab.sacrifice, pain: ab.pain && false, painColored: ab.pain, mill: ab.mill, payGeneric: ab.payGeneric, pair: ab.pair, land: isLand(c), cre: isCreature(st, c), name: d.name });
     });
   }
   return out;
 }
 
 // Greedy+backtracking: returns {sources:[{iid,color,sacrifice,pain,mill}], pool:{}} or null.
+const totalOf = o => ['W', 'U', 'B', 'R', 'G', 'C'].reduce((t, k) => t + (o[k] || 0), 0);
+// Note what the sources make beyond the cost, so it goes to the pool ({C} from Sol Ring paying {1}).
+function finishPay(cost, x, extra, r) {
+  const gen = cost.generic + cost.X * x + extra + r.sources.reduce((t, s) => t + (s.fg || 0), 0); const made = r.sources.reduce((t, s) => t + (s.amount || 1), 0) + totalOf(r.pool);
+  const over = made - totalOf(cost) - gen;
+  if (over > 0) { // which colors are left: colored needs first, then generic from {C} and the biggest piles
+    const have = { ...r.pool }; for (const s of r.sources) for (const k of s.filter || Array(s.amount || 1).fill(s.color)) have[k] = (have[k] || 0) + 1;
+    for (const k of ['W', 'U', 'B', 'R', 'G', 'C']) have[k] = (have[k] || 0) - (cost[k] || 0);
+    let g = gen; for (const k of ['C', 'W', 'U', 'B', 'R', 'G']) { const u = Math.min(Math.max(0, have[k]), k === 'C' ? g : 0); have[k] -= u; g -= u; }
+    while (g > 0) { const k = ['W', 'U', 'B', 'R', 'G'].sort((a, b) => have[b] - have[a])[0]; if (!(have[k] > 0)) break; have[k]--; g--; }
+    const left = Object.fromEntries(Object.entries(have).filter(([, v]) => v > 0)); if (Object.keys(left).length) r.left = left;
+  }
+  return r;
+}
 export function autoPay(st, p, cost, x = 0, extraGeneric = 0) {
-  const r = autoPayCore(st, p, cost, x, extraGeneric);
-  if (r || !st.auto) return r;
+  { const most = {}; let ovg = 0; for (const s of manaSources(st, p)) { most[s.iid] = Math.max(most[s.iid] || 0, s.amount - (s.payGeneric || 0)); if (s.ovg) ovg += 2; } if (Object.values(most).reduce((t, v) => t + v, 0) + ovg + totalOf(st.players[p].pool || {}) < totalOf(cost) + cost.generic + cost.X * x + extraGeneric) return null; } // can't possibly be enough
+  const r = payPlain(st, p, cost, x, extraGeneric, 3); if (r) return finishPay(cost, x, extraGeneric, r);
+  if (!st.auto) return null;
   // Overgrowth: if the plain sources aren't enough, tap each enchanted land up front and count its extra {G}{G}
   const ovg = manaSources(st, p).filter(s => s.ovg); if (!ovg.length) return null;
   const c2 = { W: cost.W, U: cost.U, B: cost.B, R: cost.R, G: cost.G, C: cost.C, X: 0, generic: cost.generic + cost.X * x + extraGeneric }; const forced = [];
@@ -1301,6 +1323,23 @@ export function autoPay(st, p, cost, x = 0, extraGeneric = 0) {
   }
   const r2 = autoPayCore(st, p, c2, 0, 0, new Set(forced.map(f => f.iid)));
   return r2 ? { sources: [...forced, ...r2.sources], pool: r2.pool } : null;
+}
+// Ordinary sources first. If they can't do it, bring in ones that need mana themselves ({1}, {T}: Add {G}{W}), one at a time.
+function payPlain(st, p, cost, x, extraGeneric, depth) {
+  const r = autoPayCore(st, p, cost, x, extraGeneric); if (r || !depth) return r;
+  const tried = new Set();
+  for (const f of manaSources(st, p).filter(s => s.payGeneric)) {
+    const sig = f.payGeneric + ':' + (f.pair || f.colors).join('') + ':' + f.amount + ':' + !!f.sacrifice; if (tried.has(sig)) continue; tried.add(sig); // another just like one that didn't help
+    const base = { W: cost.W, U: cost.U, B: cost.B, R: cost.R, G: cost.G, C: cost.C, X: 0, generic: cost.generic + cost.X * x + extraGeneric };
+    const makes = f.pair ? [f.pair] : f.colors.filter((k, i) => base[k] > 0 || i === 0).map(k => Array(f.amount).fill(k));
+    for (const out of makes) {
+      const c2 = { ...base }; let g = c2.generic; for (const k of out) { if (c2[k] > 0) c2[k]--; else if (g > 0) g--; } c2.generic = g + f.payGeneric;
+      if (totalOf(c2) + c2.generic >= totalOf(base) + base.generic && out.every(k => !(base[k] > 0))) continue; // it wouldn't help
+      const c = C(st, f.iid); c.tapped = true; let r2; try { r2 = payPlain(st, p, c2, 0, 0, depth - 1); } finally { c.tapped = false; }
+      if (r2) return { sources: [...r2.sources, { iid: f.iid, color: out[0], amount: out.length, filter: out, fg: f.payGeneric, sacrifice: f.sacrifice, pain: f.painColored && out[0] !== 'C', mill: f.mill }], pool: r2.pool };
+    }
+  }
+  return null;
 }
 function autoPayCore(st, p, cost, x = 0, extraGeneric = 0, exclude = null) {
   const need = { W: cost.W, U: cost.U, B: cost.B, R: cost.R, G: cost.G, C: cost.C, generic: cost.generic + cost.X * x + extraGeneric };
@@ -1330,14 +1369,16 @@ function autoPayCore(st, p, cost, x = 0, extraGeneric = 0, exclude = null) {
     return false;
   }
   if (!bt(0)) return null;
-  let g = need.generic;
+  let g = need.generic; const forGen = s => score(s) + (s.cre ? 6 : 0) + (!s.land && !s.cre && !s.sacrifice && !s.mill && s.colors.every(k => k === 'C') ? -12 : 0); srcs = srcs.slice().sort((a, b) => forGen(a) - forGen(b)); // generic: colorless rocks first, creatures last
   for (const pp of pay) { const sp = pp.spare || 0; const u = Math.min(sp, g); g -= u; }
   for (const s of srcs) {
     if (g <= 0) break; if (used.has(s.iid)) continue;
     used.add(s.iid); const col = s.colors.includes('C') ? 'C' : s.colors[0];
-    pay.push({ iid: s.iid, color: col, amount: s.amount, sacrifice: s.sacrifice, pain: s.painColored && col !== 'C', mill: s.mill }); g -= s.amount;
+    pay.push({ iid: s.iid, color: col, amount: s.amount, sacrifice: s.sacrifice, pain: s.painColored && col !== 'C', mill: s.mill, gen: true }); g -= s.amount;
   }
   if (g > 0) return null;
+  let over = -g; for (const s of pay.filter(s => s.gen).sort((a, b) => a.amount - b.amount)) if (s.amount <= over) { over -= s.amount; pay.splice(pay.indexOf(s), 1); } // a later, bigger source made an earlier one unnecessary
+  pay.forEach(s => { delete s.gen; });
   return { sources: pay, pool: usePool };
 }
 

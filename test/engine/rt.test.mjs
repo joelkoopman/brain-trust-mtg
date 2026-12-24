@@ -94,7 +94,7 @@ function attack(g, attacks, answers = []) { goTo(g, 'attackers', answers); resol
 { const g = G(); put(g, ANN, 'Morbid Opportunist'); put(g, ANN, 'Pitiless Plunderer'); const ss = put(g, ANN, "Stitcher's Supplier"); const h0 = hand(g); g.act({ t: 'move', p: ANN, iids: [ss], to: 'graveyard' }); resolveAll(g);
   check('opportunist + plunderer', hand(g) === h0 + 1 && named(g, 'Treasure', ANN).length === 1); check('supplier dies: milled 3', gy(g) >= 4);
   const ti = toGy(g, ANN, 'Sun Titan'); cast(g, ANN, 'Stitch Together'); resolveAll(g, [tgt(ti)]); check('stitch: threshold → battlefield', zone(g, ti) === (gy(g) >= 7 ? 'battlefield' : zone(g, ti)) && ['battlefield', 'hand'].includes(zone(g, ti)));
-  const h1 = hand(g); cast(g, ANN, 'Big Score'); resolveAll(g); check('big score', hand(g) === h1 + 2 && named(g, 'Treasure', ANN).length === 3);
+  const h1 = hand(g); cast(g, ANN, 'Big Score'); resolveAll(g); check('big score', hand(g) === h1 + 1 && named(g, 'Treasure', ANN).length === 3);
   const w = put(g, BOB, 'Wakka, Devoted Guardian'); put(g, BOB, 'Gyre Sage'); const lb = life(g, BOB); cast(g, ANN, 'Crackling Doom'); resolveAll(g); check('crackling doom', life(g, BOB) === lb - 2 && zone(g, w) === 'graveyard');
   const m0 = life(g, ANN), h2 = hand(g); cast(g, ANN, "Night's Whisper"); resolveAll(g); check("night's whisper", hand(g) === h2 + 2 && life(g, ANN) === m0 - 2);
   const ms = put(g, ANN, 'Mind Stone'); const h3 = hand(g); activate(g, ANN, ms, /Sacrifice this artifact/, { sacrifice: true }); resolveAll(g); check('mind stone draw', hand(g) === h3 + 1);

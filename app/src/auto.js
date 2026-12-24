@@ -97,7 +97,7 @@ export function prepareActivated(st, item, c, a) {
 // ---------------------------------------------------------------- announce: modes, special costs, targets
 function modeSpec(ctx, s) {
   const m = typeof s.modes === 'function' ? s.modes(ctx) : s.modes;
-  return { type: 'mode', prompt: m.prompt || ((m.max ?? 1) > 1 ? ((m.min ?? 1) > 0 ? 'Choose one or more' : 'Choose any number') : 'Choose one'), options: m.list.map((label, i) => ({ v: i, label })), min: m.min ?? 1, max: m.max ?? 1, extra: m.extra };
+  return { type: 'mode', prompt: m.prompt || ((m.max ?? 1) > 1 ? ((m.min ?? 1) > 0 ? 'Choose one or more' : 'Choose any number') : 'Choose one'), options: m.list.map((label, i) => ({ v: i, label })).filter(o => !m.can || m.can(ctx, o.v)), min: m.min ?? 1, max: m.max ?? 1, extra: m.extra };
 }
 function targetGroups(ctx, s) { if (!s.targets) return []; const g = typeof s.targets === 'function' ? s.targets(ctx) : s.targets; return (g || []).filter(Boolean); }
 export function announceNeed(st, it) {
@@ -170,13 +170,14 @@ export function announce(st, a) {
   if (need.step === 'mode') {
     const v = (Array.isArray(a.mode) ? a.mode : [a.mode]).map(Number).filter(i => need.spec.options.some(o => o.v === i));
     if (v.length < need.spec.min || v.length > need.spec.max) return;
+    if (s.modes?.pay && s.modes.pay(ctx, v) === false) return;
     it.mode = v;
     E.log(st, a.p, `${shortName(it.label || it.src)}: ${v.map(i => need.spec.options[i].label).join(' + ')}`, { auto: true });
   } else if (need.step === 'cost') {
     if (s.cost.pay(ctx, a.cost) === false) return;
     it.costPaid = true; it.costInfo = a.cost;
   } else if (need.step === 'targets') {
-    const groups = need.spec.groups; const chosen = Array.isArray(a.tg) ? a.tg : [];
+    const groups = need.spec.groups; const chosen = Array.isArray(a.tg) ? a.tg : Object.assign([], a.tg || {}); // the database turns lists with empty places into objects
     const tg = [];
     groups.forEach((g, i) => {
       let pickList = (chosen[i] || []).filter(t => g.options.some(o => o.kind === t.kind && o.id === t.id));
@@ -184,6 +185,7 @@ export function announce(st, a) {
       tg.push(pickList.slice(0, g.max));
     });
     if (!need.spec.optional && groups.some((g, i) => tg[i].length < Math.min(g.min, g.options.length))) return;
+    if (s.onTargets && s.onTargets(ctx, tg) === false) return;
     setTargets(st, it, tg);
   }
   autoAnnounce(st, it);
@@ -336,6 +338,8 @@ function baseCtx(st, it) {
     hasCounters: c => Object.values((c && c.counters) || {}).some(v => v > 0),
     isModified: c => !!c && E.isModified(st, c),
     isArtifact: c => E.isArtifactNow(st, c),
+    canPay: cost => !!E.autoPay(st, it.ctrl, parseCost(cost), 0),
+    payCost: cost => { const pay = E.autoPay(st, it.ctrl, parseCost(cost), 0); if (!pay) return false; E.payManaPublic(st, it.ctrl, pay); return true; },
     canPayGeneric: n => { if (n <= 0) return true; const pay = E.autoPay(st, it.ctrl, { generic: n, W: 0, U: 0, B: 0, R: 0, G: 0, C: 0, X: 0 }, 0, 0); return !!(pay && !pay.short); },
     payGeneric: n => { if (n <= 0) return true; const pay = E.autoPay(st, it.ctrl, { generic: n, W: 0, U: 0, B: 0, R: 0, G: 0, C: 0, X: 0 }, 0, 0); if (!pay || pay.short) return false; E.payManaPublic(st, it.ctrl, pay); return true; },
     // a spell on the stack: an adventure cast as its adventure has the adventure's type and mana value
@@ -462,7 +466,7 @@ function runCtx(st, it, answers) {
     eot(c, mod) { const x = C(st, c?.iid ?? c); if (!x || x.zone !== 'battlefield') return; x.eot.push(mod); },
     pump(c, p, t, kw = []) { const x = C(st, c?.iid ?? c); if (!x || x.zone !== 'battlefield') return; x.eot.push({ p, t, kw }); L(`${shortName(E.cname(st, x.iid))} gets ${p >= 0 ? '+' : ''}${p}/${t >= 0 ? '+' : ''}${t}${kw.length ? ' and ' + kw.join(', ') : ''} until end of turn`); },
     grant(c, kw) { const x = C(st, c?.iid ?? c); if (!x || x.zone !== 'battlefield') return; x.eot.push({ kw }); L(`${shortName(E.cname(st, x.iid))} gains ${kw.map(k => k === 'unblockable' ? "can't be blocked" : k).join(', ')} until end of turn`); },
-    fight(a, b) { const A = C(st, a?.iid ?? a), B = C(st, b?.iid ?? b); if (!A || !B || A.zone !== 'battlefield' || B.zone !== 'battlefield') return; L(`${shortName(E.cname(st, A.iid))} fights ${shortName(E.cname(st, B.iid))}`); const pa = E.pt(st, A)[0], pb = E.pt(st, B)[0]; E.dealDamageToCreature(st, A, B, pa); E.dealDamageToCreature(st, B, A, pb); },
+    fight(a, b) { const A = C(st, a?.iid ?? a), B = C(st, b?.iid ?? b); if (!A || !B || A.zone !== 'battlefield' || B.zone !== 'battlefield') return; L(`${shortName(E.cname(st, A.iid))} fights ${shortName(E.cname(st, B.iid))}`); const pa = E.pt(st, A)[0], pb = E.pt(st, B)[0]; const la = E.kwOf(st, A).has('lifelink'), lb = E.kwOf(st, B).has('lifelink'); const da = E.dealDamageToCreature(st, A, B, pa), db = E.dealDamageToCreature(st, B, A, pb); if (da) E.noteDamage(st, A, da, { iid: B.iid }); if (db) E.noteDamage(st, B, db, { iid: A.iid }); if (la) E.lifelinkGain(st, A.ctrl, da); if (lb) E.lifelinkGain(st, B.ctrl, db); },
     token(name, n = 1, opts = {}) { const id = E.tokenIdByName(name, opts.hint); if (!id) { L(`(couldn't find a ${name} token)`); return []; } return E.createToken(st, opts.ctrl ?? me, id, n, opts); },
     investigate(p = me, n = 1) { return ctx.token('Clue', n, { ctrl: p }); },
     treasure(p = me, n = 1, opts = {}) { return ctx.token('Treasure', n, { ctrl: p, ...opts }); },
