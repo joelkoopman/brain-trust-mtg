@@ -14,7 +14,7 @@ export function createStore(init) {
     sub(f) { subs.add(f); return () => subs.delete(f); },
   };
 }
-export const ui = createStore({ menu: null, dialog: null, preview: null, pick: null, toast: null, attack: {}, block: {}, pendingBlocker: null, logOpen: true, sound: localStorage.getItem('bt-sound') !== '0', hotseat: 0, pings: {}, stackCenter: localStorage.getItem('bt-stack-center') !== '0', dragging: null, dropOver: null });
+export const ui = createStore({ menu: null, dialog: null, preview: null, pick: null, toast: null, attack: {}, block: {}, pendingBlocker: null, logOpen: true, sound: localStorage.getItem('bt-sound') !== '0', hotseat: 0, pings: {}, stackCenter: localStorage.getItem('bt-stack-center') !== '0', tips: localStorage.getItem('bt-tips') !== '0', tipCards: [], dragging: null, dropOver: null });
 export function useStore(store) { const [s, set] = useState(store.get()); useEffect(() => store.sub(set), [store]); return s; }
 // Re-render only when the selected part changes (a hover or a toast shouldn't redraw the whole table).
 const shallowEq = (a, b) => { if (a === b) return true; if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false; const ka = Object.keys(a), kb = Object.keys(b); return ka.length === kb.length && ka.every(k => a[k] === b[k]); };
@@ -82,7 +82,7 @@ export class GameController {
     if (this.state.droppedSeq === this.actions.length) return; // someone else moved first, so this move was dropped: the next tick tries again
     if (this.botSig() !== L.sig) return;
     const a = L.a;
-    if (a.iid && ['cast', 'playLand', 'activate'].includes(a.t)) { (this.botAvoid[L.p] = this.botAvoid[L.p] || new Set()).add(a.iid); return; }
+    if (a.iid && ['cast', 'playLand', 'activate', 'batch', 'move'].includes(a.t)) { (this.botAvoid[L.p] = this.botAvoid[L.p] || new Set()).add(a.iid); return; }
     if (this.isBotDriver()) net.setMeta(this.id, { botsPaused: true, botsWhy: 'The computer got stuck and stopped. Do its move by hand, or press Let the computer continue.' }).catch(() => { });
   }
   botTick() {

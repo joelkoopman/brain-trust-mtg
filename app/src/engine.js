@@ -377,8 +377,9 @@ function fireCard(st, c, ev, why, data) { const seen = new Set(); for (const tr 
 function fireAll(st, ev, filter, why, data) { for (const a of st.bf.slice()) { const e = C(st, a); if (!e || !filter(e)) continue; for (const tr of triggers(def(e))) if (tr.ev === ev) pushTrigger(st, e, tr, why, { data }); } }
 
 // ---------------- setup ----------------
+export const BOT_STYLES = ['timid', 'normal', 'aggressive']; // how a computer seat plays
 function setup(st, a) {
-  st.players = a.seats.map((s, i) => ({ uid: s.uid, name: s.name, deck: s.deck, commander: s.commander, ...(s.bot ? { bot: true } : {}), life: 40, poison: 0, cmdDmg: {}, lost: false, why: '', landDrops: 0, mull: 0, kept: false, pool: {}, monarch: false, emptyDraw: false, tax: {}, seat: i }));
+  st.players = a.seats.map((s, i) => ({ uid: s.uid, name: s.name, deck: s.deck, commander: s.commander, ...(s.bot ? { bot: true, style: BOT_STYLES.includes(s.style) ? s.style : 'normal' } : {}), life: 40, poison: 0, cmdDmg: {}, lost: false, why: '', landDrops: 0, mull: 0, kept: false, pool: {}, monarch: false, emptyDraw: false, tax: {}, seat: i }));
   st.z = {};
   st.players.forEach((p, i) => {
     st.z[i] = { library: [], hand: [], graveyard: [], exile: [], command: [] };
@@ -607,7 +608,7 @@ export function attackTaxFor(st, d) {
   return { n, src };
 }
 function declareAttackers(st, a) {
-  const atk = {};
+  const atk = {}; if (a.pay) payMana(st, a.p, a.pay);
   for (const [iid, def_] of Object.entries(a.attacks || {})) {
     const c = C(st, iid); if (!c || c.zone !== 'battlefield') continue;
     if (st.auto && st.bf.some(x => { const e = C(st, x); return e && e.attachedTo === iid && /can't attack or block/.test(def(e).text || ''); })) { log(st, a.p, `${shortName(cname(st, iid))} can't attack`, { auto: true }); continue; }
@@ -617,8 +618,9 @@ function declareAttackers(st, a) {
   }
   st.combat.attackers = atk; st.combat.declared = true;
   const ids = Object.keys(atk);
-  if (st.auto) for (const d of new Set(Object.values(atk).map(Number))) { const n = ids.filter(i => atk[i] === d).length; const t = attackTaxFor(st, d); if (n && t.n) log(st, a.p, `Attacking ${pname(st, d)} costs {${t.n}} per creature (${t.src.join(', ')}): pay {${t.n * n}} — tap that mana by hand`, { big: true }); }
+  if (st.auto) for (const d of new Set(Object.values(atk).map(Number))) { const n = ids.filter(i => atk[i] === d).length; const t = attackTaxFor(st, d); if (n && t.n && a.pay) log(st, a.p, `${pname(st, a.p)} pays to attack ${pname(st, d)} (${t.src.join(', ')})`, { auto: true }); else if (n && t.n) log(st, a.p, `Attacking ${pname(st, d)} costs {${t.n}} per creature (${t.src.join(', ')}): pay {${t.n * n}} — tap that mana by hand`, { big: true }); }
   if (!ids.length) { log(st, a.p, `${pname(st, a.p)} attacks with nothing`); return; }
+  if (st.auto) { const ds = [...new Set(Object.values(atk).map(Number))].filter(d => st.players[d]); st.players[a.p].hit = { ps: ds, turn: st.turn.n }; for (const d of ds) st.players[d].hitBy = { p: a.p, turn: st.turn.n }; } // used by the computer players
   const by = {}; ids.forEach(i => { (by[atk[i]] = by[atk[i]] || []).push(shortName(cname(st, i))); });
   log(st, a.p, `${pname(st, a.p)} attacks: ` + Object.entries(by).map(([d, l]) => `${l.join(', ')} → ${pname(st, +d)}`).join('; '));
   // attack triggers
@@ -668,6 +670,9 @@ export function lifeLoss(st, p, n, src) {
 }
 export function gainLife(st, p, n) { if (n <= 0) return; if (st.auto && st.bf.some(a => { const e = C(st, a); return e && e.ctrl !== p && def(e).name === 'Plague Drone' && !e.phased; })) { log(st, p, `Rot Fly: ${pname(st, p)} loses ${n} life instead of gaining it`, { auto: true }); lifeLoss(st, p, n); return; } st.players[p].life += n; st.lifeGained = st.lifeGained || {}; st.lifeGained[p] = (st.lifeGained[p] || 0) + n; for (const a of st.bf) { const e = C(st, a); if (e.ctrl === p) for (const tr of triggers(def(e))) if (tr.ev === 'gainLife') pushTrigger(st, e, tr, 'you gained life', { oncePerTurn: /once each turn/.test(tr.text) }); } }
 
+// life from lifelink, with a line in the log so nobody has to notice it on their own
+export function lifelinkGain(st, p, n) { if (n <= 0) return; const b = st.players[p].life; gainLife(st, p, n); const now = st.players[p].life; if (now > b) log(st, p, `${pname(st, p)} gains ${now - b} life (lifelink) → ${now}`, { auto: true }); }
+
 function combatDamage(st) {
   const cb = st.combat; if (!cb) return;
   if (st.auto && st.preventCombat === st.turn.n) { if (!cb.prevented) log(st, st.turn.active, 'All combat damage this turn is prevented', { auto: true }); cb.prevented = true; cb.fsDone = true; cb.needsRegular = false; cb.regDone = true; return; }
@@ -709,8 +714,8 @@ function combatDamage(st) {
     playerHits[S.ctrl] = playerHits[S.ctrl] || []; playerHits[S.ctrl].push([S, p, n]);
     st.hitsThisTurn = st.hitsThisTurn || []; st.hitsThisTurn.push({ src: S.iid, p, dragon: /Dragon/.test(def(S).type || '') || st.bf.some(x => C(st, x)?.attachedTo === S.iid && def(C(st, x)).name === 'Eye of Nidhogg') });
   }
-  for (const p in life) gainLife(st, +p, life[p]);
   log(st, st.turn.active, (pass === 'fs' ? 'First-strike damage: ' : 'Combat damage: ') + (lines.join('; ') || 'none'));
+  for (const p in life) lifelinkGain(st, +p, life[p]);
   if (st.auto) { const m = st.players.findIndex(x => x.monarch && !x.lost); const hit = m >= 0 && dmgPl.find(([S, p]) => p === m); if (hit && hit[0].ctrl !== m) { setMonarch(st, hit[0].ctrl); log(st, hit[0].ctrl, `${pname(st, hit[0].ctrl)} becomes the monarch (combat damage)`, { auto: true }); } }
   // combat damage triggers
   for (const [ctrl, hits] of Object.entries(playerHits)) {
@@ -1019,6 +1024,7 @@ export function apply(st, a) {
       case 'forceResolve': if (st.stack.length && !st.decision && !A.pendingAnnounce(st)) { log(st, p, `${pname(st, p)} resolves the top of the stack`); resolveTop(st); } break;
       case 'removeStack': { const i = st.stack.findIndex(s => s.id === a.id); if (i >= 0) { const [it] = st.stack.splice(i, 1); st.passes = {}; if (it.kind === 'spell') { const c = C(st, it.iid); c.zone = 'stack'; move(st, it.iid, a.to || 'graveyard'); log(st, p, `${shortName(it.label || it.src)} is countered`); } else log(st, p, `${pname(st, p)} removes ${it.src ? shortName(it.src) + "'s " : ''}${it.kind} from the stack`); } break; }
       case 'cast': castSpell(st, a); break;
+      case 'botStyle': { const q = st.players[a.target]; if (q?.bot && BOT_STYLES.includes(a.style)) { q.style = a.style; log(st, p, `${q.name} now plays ${a.style}`); } break; }
       case 'playLand': {
         const c = C(st, a.iid); if (!c) break; st.players[p].landDrops++;
         const from = c.zone; move(st, a.iid, 'battlefield', { ctrl: p });
@@ -1117,8 +1123,8 @@ export function apply(st, a) {
       case 'poison': st.players[a.target].poison = Math.max(0, st.players[a.target].poison + a.delta); log(st, p, `${pname(st, a.target)} poison → ${st.players[a.target].poison}`); break;
       case 'cmdDmg': { const pl = st.players[a.target]; pl.cmdDmg[a.src] = Math.max(0, (pl.cmdDmg[a.src] || 0) + a.delta); if (a.delta > 0) lifeLoss(st, a.target, a.delta); else pl.life -= a.delta; log(st, p, `Commander damage to ${pl.name} from ${shortName(cname(st, a.src))}: ${pl.cmdDmg[a.src]}`); break; }
       case 'damage': {
-        if (a.toPlayer != null) { lifeLoss(st, a.toPlayer, a.n); const s = C(st, a.src); if (s && kwOf(st, s).has('lifelink')) gainLife(st, s.ctrl, a.n); log(st, p, `${a.src ? shortName(cname(st, a.src)) : pname(st, p)} deals ${a.n} damage to ${pname(st, a.toPlayer)}`); }
-        else { const t = C(st, a.iid); const s = C(st, a.src) || t; if (t) { const d = dealDamageToCreature(st, s, t, a.n); if (s && s !== t && d && kwOf(st, s).has('lifelink')) gainLife(st, s.ctrl, d); log(st, p, `${a.src ? shortName(cname(st, a.src)) : pname(st, p)} deals ${a.n} damage to ${shortName(cname(st, a.iid))}`); } }
+        if (a.toPlayer != null) { lifeLoss(st, a.toPlayer, a.n); const s = C(st, a.src); if (s && kwOf(st, s).has('lifelink')) lifelinkGain(st, s.ctrl, a.n); log(st, p, `${a.src ? shortName(cname(st, a.src)) : pname(st, p)} deals ${a.n} damage to ${pname(st, a.toPlayer)}`); }
+        else { const t = C(st, a.iid); const s = C(st, a.src) || t; if (t) { const d = dealDamageToCreature(st, s, t, a.n); if (s && s !== t && d && kwOf(st, s).has('lifelink')) lifelinkGain(st, s.ctrl, d); log(st, p, `${a.src ? shortName(cname(st, a.src)) : pname(st, p)} deals ${a.n} damage to ${shortName(cname(st, a.iid))}`); } }
         break;
       }
       case 'draw': draw(st, a.target ?? p, a.n || 1); break;

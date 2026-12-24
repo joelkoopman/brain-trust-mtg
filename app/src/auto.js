@@ -73,6 +73,16 @@ export function targetProblem(st, p, c, opts = {}) {
   for (const g of groups) if ((g.min ?? 1) > 0 && !safe(() => legal(st, item, g), [1]).length) return `There's nothing it can target right now (${(g.prompt || 'target').replace(/\?$/, '')}).`;
   return null;
 }
+// What a spell or ability could target right now: one list of options per target, or null when it has no targets (or picks a mode first).
+export function targetOptions(st, p, c, opts = {}) {
+  const name = opts.via || def(c).name; const S = SCRIPTS[name]; if (!S || !st.auto) return null;
+  const i = opts.actText != null ? (S.act || []).findIndex(x => x.match.test(opts.actText)) : -1;
+  const key = opts.actText != null ? (i < 0 ? null : 'act' + i) : opts.key || (opts.face === 1 && S.adventure ? 'adventure' : 'spell');
+  const s = key && (i >= 0 ? S.act[i] : S[key]); if (!s || s.modes) return null;
+  const item = { id: 'probe', kind: opts.actText != null ? 'ability' : opts.key ? 'trigger' : 'spell', iid: c.iid, ctrl: p, src: name, sc: { card: name, key }, from: c.zone, alt: opts.alt, mode: [] };
+  const groups = safe(() => targetGroups(baseCtx(st, item), s), []); if (!groups.length) return null;
+  return groups.map(g => ({ prompt: g.prompt, min: g.min ?? 1, max: g.max ?? 1, options: safe(() => legal(st, item, g), []) }));
+}
 export function actIsScripted(name, text) { const S = SCRIPTS[name]; return !!(S && S.act && S.act.some(x => x.match.test(text || ''))); }
 export function prepareActivated(st, item, c, a) {
   const name = a.via || def(c).name; const S = SCRIPTS[name]; if (!S || !S.act) return;
@@ -102,6 +112,14 @@ export function announceNeed(st, it) {
   }
   return null;
 }
+// Of a "choose one" spell or ability on the stack, the modes that would have a target its controller wants (an opponent's thing for harm).
+export function workingModes(st, it) {
+  const s = getScript(it); if (!s || !s.modes) return [];
+  const list = modeSpec(baseCtx(st, it), s).options;
+  return list.filter(o => { const probe = { ...it, mode: [o.v], tg: null }; const groups = safe(() => targetGroups(baseCtx(st, probe), s), []); if (!groups.length) return true;
+    return groups.every(g => { const opts = safe(() => legal(st, probe, g), []); if (!opts.length) return false; if (!/destroy|exile|damage|counter target|return target .* owner/i.test(o.label || '')) return true; return opts.some(x => (x.owner ?? x.id) !== it.ctrl); }); }).map(o => o.v);
+}
+export function probeModes(st, p, c) { const name = def(c).name; const S = SCRIPTS[name]; if (!S?.spell?.modes) return null; return workingModes(st, { id: 'probe', kind: 'spell', iid: c.iid, ctrl: p, src: name, sc: { card: name, key: 'spell' }, from: c.zone, mode: null }); }
 export function pendingAnnounce(st) {
   if (!st.auto) return null;
   for (let i = st.stack.length - 1; i >= 0; i--) { const it = st.stack[i]; if (!it.sc) continue; const n = announceNeed(st, it); if (n) return { item: it, ...n }; }
@@ -224,7 +242,7 @@ export function resolveScripted(st, answers) {
   } catch (e) {
     restore(st, snap, keepLog, logLen);
     // keep the random seed this resolution started with, so anything rolled before the question comes out the same when it's answered
-    if (e instanceof Pause) { st.decision = { id: it.id, who: e.who, spec: e.spec, answers, src: it.src, label: it.label || it.src, iid: it.iid, seed: st.actSeed }; return; }
+    if (e instanceof Pause) { st.decision = { id: it.id, who: e.who, spec: e.spec, answers, src: it.src, label: it.label || it.src, iid: it.iid, seed: st.actSeed }; if (st.players[e.who]?.lost) skipDecisionOf(st, e.who); return; }
     // a script bug: fall back to resolving it by hand, as in version 1
     console.error(e);
     const top = st.stack[st.stack.length - 1]; top.sc = null; top.scriptError = String(e.message || e);
@@ -298,6 +316,7 @@ function baseCtx(st, it) {
     st, it, me: it.ctrl, src: it.iid, data: it.data || {}, mode: it.mode || [], lki: it.lki || {},
     colors: c => E.colorsOf(st, C(st, c?.iid ?? c) || c),
     landLimit: (p = it.ctrl) => E.landLimit(st, p),
+    log: msg => E.log(st, it.ctrl, `${shortName(it.src)}: ${msg}`, { auto: true }),
     get card() { return C(st, it.iid); },
     get x() { return it.x ?? C(st, it.iid)?.xPaid ?? 0; },
     get opps() { return E.alive(st).filter(i => i !== it.ctrl); },
@@ -371,7 +390,7 @@ function runCtx(st, it, answers) {
     // ---- effects
     draw(p = me, n = 1) { if (n > 0) E.draw(st, p, n); },
     discard(p, iids) { if (!iids.length) return; E.log(st, p, `${E.pname(st, p)} discards ${iids.map(i => shortName(E.cname(st, i))).join(', ')}`, { auto: true }); for (const i of iids) E.move(st, i, 'graveyard'); },
-    gainLife(p, n) { if (n <= 0) return; E.gainLife(st, p, n); L(`${E.pname(st, p)} gains ${n} life → ${st.players[p].life}`, p); },
+    gainLife(p, n) { if (n <= 0) return; const b = st.players[p].life; E.gainLife(st, p, n); if (st.players[p].life > b) L(`${E.pname(st, p)} gains ${n} life → ${st.players[p].life}`, p); },
     loseLife(p, n) { if (n <= 0) return; E.lifeLoss(st, p, n); L(`${E.pname(st, p)} loses ${n} life → ${st.players[p].life}`, p); },
     damage(target, n, srcIid = it.iid) {
       if (n <= 0 || target == null) return 0;
@@ -381,14 +400,14 @@ function runCtx(st, it, answers) {
         const p = typeof target === 'number' ? target : target.id;
         if (st.preventAll?.[p] === st.turn.n) { L(`Damage to ${E.pname(st, p)} is prevented`); return 0; }
         E.lifeLoss(st, p, n); if (src) E.noteDamage(st, src, n, { player: p }); L(`${shortName(it.src)} deals ${n} damage to ${E.pname(st, p)} → ${st.players[p].life}`);
-        if (lifelink) E.gainLife(st, src.ctrl, n);
+        if (lifelink) E.lifelinkGain(st, src.ctrl, n);
         return n;
       }
       const c = target.iid ? target : C(st, target.id);
       if (!c || c.zone !== 'battlefield') return 0;
       const dealt = E.dealDamageToCreature(st, src || c, c, n); if (dealt && src) E.noteDamage(st, src, dealt, { iid: c.iid });
       if (dealt) L(`${shortName(it.src)} deals ${dealt} damage to ${shortName(E.cname(st, c.iid))}`);
-      if (dealt && lifelink) E.gainLife(st, src.ctrl, dealt);
+      if (dealt && lifelink) E.lifelinkGain(st, src.ctrl, dealt);
       return dealt;
     },
     counters(c, kinds) { const iid = c?.iid ?? c; return E.putCounters(st, iid, kinds, me); },

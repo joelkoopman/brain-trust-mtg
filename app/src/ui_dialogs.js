@@ -4,6 +4,7 @@ import { html, Modal, closeDialog, openDialog, pick, CardImg, manaText, richText
 import { ui, useStore } from './store.js';
 import { def, DB, isType, shortName, parseCost, activatedAbilities, manaAbilities, COLORS } from './cards.js';
 import * as E from './engine.js';
+import { payAbility } from './able.js';
 import * as A from './auto.js';
 import { ReportDialog } from './ui_report.js';
 
@@ -139,7 +140,7 @@ export async function activate(c, ab, opts = {}) {
     return send({ ...base, tap: false, crewWith: r.map(x => x.id) });
   }
   if (['Ninjutsu', 'Unearth', 'Flashback', 'Foretell'].includes(ab.keyword) || /cycling$/i.test(ab.keyword || '')) return keywordAbility(c, ab.keyword, ab.cost);
-  const pay = manaPart ? E.autoPay(s, p, pc, pc.X ? 0 : 0) : { sources: [], pool: {} };
+  const pay = payAbility(s, p, c, ab);
   const go = (withPay) => { const act = { ...base, pay: withPay && pay ? { ...pay, life } : (life ? { life } : undefined) }; send(exileSelf ? { t: 'batch', acts: [act, { t: 'move', iids: [c.iid], to: 'exile', verb: 'exiles' }] } : act); };
   if (!pay || pc.X || extraNote) {
     openDialog('confirm', { title: 'Activate ' + shortName(d.name), text: html`<div><div class="oracle">${richText(ab.text)}</div>${!pay ? html`<div class="warn">Not enough untapped mana for ${manaText(manaPart)}.</div>` : ''}${pc.X ? html`<div class="note">X costs: tap the extra sources by hand.</div>` : ''}${extraNote ? html`<div class="note">${extraNote}</div>` : ''}</div>`, ok: pay ? 'Pay & activate' : 'Activate anyway', onOk: () => go(!!pay) });

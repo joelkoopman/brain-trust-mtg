@@ -45,20 +45,27 @@ export function boardSummary(st, question) {
   return `BOARD STATE\n${L.join('\n')}\n\nCARD TEXT\n${texts.join('\n').slice(0, 14000)}\n\nRECENT LOG\n${recent.join('\n')}`;
 }
 
+export async function callClaude(apiKey, { model, max_tokens, system, content }) {
+  const stop = new AbortController(); const t = setTimeout(() => stop.abort(), 80000);
+  try {
+    const res = await fetch('https://api.anthropic.com/v1/messages', {
+      method: 'POST', signal: stop.signal,
+      headers: { 'content-type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' },
+      body: JSON.stringify({ model, max_tokens, system, messages: [{ role: 'user', content }] }),
+    });
+    const j = await res.json();
+    if (!res.ok) throw new Error(j?.error?.message || res.status);
+    return (j.content || []).filter(b => b.type === 'text').map(b => b.text).join('\n').trim();
+  } catch (e) { throw e.name === 'AbortError' ? new Error('it took too long.') : e; } finally { clearTimeout(t); }
+}
+
 export async function askClaude(g, question, seat) {
   const st = g.state;
   const key = await g.judgeAsk({ q: question, by: st.players[seat]?.name || net.me().name, seat });
   const apiKey = await net.getSecret('anthropicKey');
   if (!apiKey) { await net.answerJudge(g.id, key, { status: 'error', a: 'No API key yet. Joel adds it on the Players page.' }); return; }
   try {
-    const res = await fetch('https://api.anthropic.com/v1/messages', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' },
-      body: JSON.stringify({ model: MODEL, max_tokens: 700, system: SYSTEM, messages: [{ role: 'user', content: `${boardSummary(st, question)}\n\nQUESTION from ${st.players[seat]?.name}:\n${question}` }] }),
-    });
-    const j = await res.json();
-    if (!res.ok) throw new Error(j?.error?.message || res.status);
-    const text = (j.content || []).filter(b => b.type === 'text').map(b => b.text).join('\n').trim();
+    const text = await callClaude(apiKey, { model: MODEL, max_tokens: 700, system: SYSTEM, content: `${boardSummary(st, question)}\n\nQUESTION from ${st.players[seat]?.name}:\n${question}` });
     await net.answerJudge(g.id, key, { status: 'done', a: text || '(no answer)' });
   } catch (e) {
     await net.answerJudge(g.id, key, { status: 'error', a: 'The judge could not answer: ' + e.message });
