@@ -535,3 +535,5 @@ input.short { width: 62px; }
 .helper { bottom: 36px; }
 .pl-name { min-width: 0; } .plate .turnflag { flex: 0 0 auto; } .seat.compact .turnflag { letter-spacing: 0; padding-left: 4px; padding-right: 4px; }
 .pl-name .pl-n { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.turninfo { min-width: 0; } .turninfo b { display: block; max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 1500px) { .turninfo b { max-width: 220px; } }

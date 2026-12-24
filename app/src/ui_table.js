@@ -257,8 +257,8 @@ function Seat({ st, i, me, compact }) {
   const pinged = Object.values(ui.get().pings || {}).some(x => x.player === i && Date.now() - x.ts < 6000);
   return html`<section class=${'seat' + (compact ? ' compact' : ' me') + (isActive ? ' active' : '') + (p.lost ? ' out' : '')} style=${{ '--accent': accent, '--seat': SEAT_COLORS[i] }}>
     <div class=${'plate' + (isPicked('player', i) || isChosenTarget('player', i) ? ' picked' : '') + (isLegalTarget('player', i) ? ' legal-tgt' : '') + (pinged ? ' pinged' : '')} data-seat=${i} onClick=${plateClick}>
-      <div class="pl-name"><i class="dot" style=${{ background: SEAT_COLORS[i] }}></i><span class="pl-n" title=${p.name}>${p.name}</span>${p.monarch ? html`<span class="crown" title="Monarch">♛</span>` : ''}${isActive ? html`<span class="turnflag">turn</span>` : ''}</div>
-      <div class="pl-deck" title=${(p.bot ? 'Computer player, ' + (p.style || 'normal') + ' style · ' : '') + p.deck}>${p.bot ? html`<b class="bot-style">${STYLE_LABEL[p.style] || 'Normal'}</b> · ` : ''}${p.deck} · ${shortName(p.commander)}</div>
+      <div class="pl-name"><i class="dot" style=${{ background: SEAT_COLORS[i] }}></i><span class="pl-n" title=${p.name}>${p.bot ? p.name.replace(/ \(CPU( \d)?\)$/, '$1') : p.name}</span>${p.monarch ? html`<span class="crown" title="Monarch">♛</span>` : ''}${isActive ? html`<span class="turnflag">turn</span>` : ''}</div>
+      <div class="pl-deck" title=${(p.bot ? 'Computer player, ' + (p.style || 'normal') + ' style · ' : '') + p.deck}>${p.bot ? html`<b class="bot-style">CPU, ${(p.style || 'normal')}</b> · ` : ''}${p.deck} · ${shortName(p.commander)}</div>
       <div class="pl-life" onClick=${e => { e.stopPropagation(); if (pickClick('player', i)) return; openDialog('life', { target: i }); }}><b>${p.life}</b><small>life</small><${LifeFlash} life=${p.life} /></div>
       <div class="pl-quick" onClick=${e => e.stopPropagation()}><button onClick=${() => send({ t: 'life', target: i, delta: -1 })}>−</button><button onClick=${() => send({ t: 'life', target: i, delta: 1 })}>+</button></div>
       ${p.poison ? html`<div class="pl-tag poison">☠ ${p.poison}</div>` : ''}

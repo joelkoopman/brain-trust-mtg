@@ -63,6 +63,6 @@ async def main():
     n = await pg.evaluate("document.querySelectorAll('.tip').length")
     if n: await pg.click('.tip .iconbtn'); await pg.wait_for_timeout(200)
     await pg.click('.topbar .iconbtn[title="Game menu"]'); await pg.wait_for_timeout(200); await t.menu('Turn tips off'); await pg.wait_for_timeout(500); ok('tips can be turned off', not await pg.query_selector('.tip') and not await pg.query_selector('.card.tip-card'))
-    await t.send({'t': 'botStyle', 'p': 0, 'target': 1, 'style': 'timid'}); ok('style can change mid-game', await t.st('st.players[1].style') == 'timid' and 'Timid' in await pg.evaluate("document.querySelector('.plate[data-seat=\"1\"]').innerText"))
+    await t.send({'t': 'botStyle', 'p': 0, 'target': 1, 'style': 'timid'}); ok('style can change mid-game', await t.st('st.players[1].style') == 'timid' and 'timid' in await pg.evaluate("document.querySelector('.plate[data-seat=\"1\"]').innerText"))
     ok('no page errors', not t.errs, t.errs[:4]); print('notes', t.notes); await finish(t); print(f'{len(fails)} failed'); sys.exit(1 if fails else 0)
 asyncio.run(main())

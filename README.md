@@ -160,6 +160,15 @@ There are also two special actions:
 - `WAITS` lists cards it only casts at the right moment. `USES` lists which activated abilities it uses, and when.
 - A mistake in one of the optional parts is caught by `safe()` and skipped, so it can't stop the game. The simulators count those as problems.
 
+**Paying mana** (`autoPay` in `engine.js`):
+
+- Ordinary sources first, colorless rocks before lands for generic costs, creatures last. Lands like Sungrass Prairie ({1}, {T}: Add {G}{W}) come in only when needed.
+- Mana made beyond the cost goes to the pool (`pay.left`). Older saved actions don't have `left` and replay as before.
+- `untappedMana` counts each permanent once.
+- Optional extra costs charge themselves: modes with `can`/`pay`, and `onTargets` for Strive.
+
+**The database drops empty lists.** `[[], [], [x]]` comes back as `{2: [x]}`. Local mode doesn't do this, so anything new that sends nested lists must accept both shapes (see `announce` in `auto.js`).
+
 **Tips and private advice:**
 
 - `tipsFor(st, me)` may only use what that player can see. `test/engine/tipsim.mjs` checks that it never points at someone else's hidden card and never changes the game.
@@ -210,7 +219,7 @@ python3 -m http.server 8768      # run from app/
 Engine tests are plain Node scripts. Each prints `N passed, 0 failed` and exits non-zero on failure. **Run each from its own folder**, because some read files by relative path:
 
 ```
-for d in test/engine test/review test/review2 test/review3; do (cd $d && for f in *.test.mjs; do node $f | tail -n 1; done); done
+for d in test/engine test/review test/review2 test/review3 test/review4; do (cd $d && for f in *.test.mjs; do node $f | tail -n 1; done); done
 ```
 
 Simulators (in `test/engine`):
@@ -307,6 +316,19 @@ The database rules are not part of the upload. They're only changed in the Fireb
 | 18 | Review 1 ([docs/reviews/review1.md](docs/reviews/review1.md)): 1 blocker, 14 major, 22 minor, 5 cosmetic. All fixed. |
 | 18 | Review 2 ([review2.md](docs/reviews/review2.md)): fixes for random picks across questions, optional costs, ward order, X/adventure mana value, mana-creature bonuses, plane details, goad, protection, faster undo |
 | 18 | Review 3 ([review3.md](docs/reviews/review3.md)): 19 fixed and 5 partly fixed, plus 10 new problems. All new problems fixed and deployed in build `mxtl6fam`. |
+
+| 24 | Version 4: computer styles and better computer play, private tips, "What am I missing?", life changes shown. Review 4 ([review4.md](docs/reviews/review4.md)) and an expert playtest ([expert-playtest.md](docs/reviews/expert-playtest.md)); their findings fixed. Then a recheck of the fixes ([review5.md](docs/reviews/review5.md)). |
+
+### Ideas from the expert playtest, not built
+
+- Let the computer play a seat while someone steps away, then hand it back.
+- A "since your last turn" recap.
+- Optional stops after blocks and at a computer's end step, so people can respond without pressing Hold on in time.
+- Rematch with random decks.
+- A game summary to paste into the group chat.
+- "Can hit you for N" on each opponent's plate.
+- Choosing which lands tap in the payment window.
+- Computers don't use convoke, delve, blitz or foretell.
 
 ### Small things still open
 

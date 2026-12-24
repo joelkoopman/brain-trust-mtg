@@ -91,7 +91,7 @@ function Seating({ g, meta, user }) {
   const taken = Object.entries(seats).filter(([, s]) => s);
   const mine = taken.filter(([, s]) => s.uid === user.uid);
   // computers are named after their commander, so the log is easy to follow; a name you type yourself is kept
-  const botName = (cmd, i) => { const used = new Set(taken.filter(([k, x]) => +k !== i).map(([, x]) => x.name)); const base = `${shortName(cmd)} (CPU)`; let k = 1; while (used.has(k === 1 ? base : base.replace(')', ` ${k})`))) k++; return k === 1 ? base : base.replace(')', ` ${k})`); };
+  const botName = (cmd, i) => { const used = new Set(taken.filter(([k, x]) => +k !== i).map(([, x]) => x.name)); let nm = shortName(cmd).split(/ (?:the|of|with) /)[0]; if (nm.length > 14) nm = nm.split(' ').slice(-2).join(' '); if (nm.length > 14) nm = nm.split(' ').pop(); const base = `${nm} (CPU)`; let k = 1; while (used.has(k === 1 ? base : base.replace(')', ` ${k})`))) k++; return k === 1 ? base : base.replace(')', ` ${k})`); };
   const reName = (s, i, cmd) => s.bot && (/\(CPU(?: \d)?\)$/.test(s.name) || /^Computer(?: \d)?$/.test(s.name)) ? { name: botName(cmd, i) } : {};
   const addBot = (i) => { const deck = Object.keys(DB.decks)[(i + 4) % Object.keys(DB.decks).length]; const cmd = DB.decks[deck].commander; net.setSeat(g.id, i, { bot: true, uid: 'bot-' + i, name: botName(cmd, i), style: 'normal', deck, commander: cmd }); };
   const sit = (i) => { const deck = Object.keys(DB.decks)[i % 4]; net.setSeat(g.id, i, { uid: user.uid, name: local ? ['Joel', 'Sam', 'Alex', 'Pat'][i] : user.name, deck, commander: DB.decks[deck].commander }); };
