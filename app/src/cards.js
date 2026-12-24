@@ -90,7 +90,8 @@ export function manaAbilities(d, c) {
     const cost = m[1], what = m[2], rest = m[3] || '';
     if (/Tap an untapped|Sacrifice another|Sacrifice a creature|Remove X/.test(cost)) continue;
     const ab = { tap: /\{T\}/.test(cost), sacrifice: /Sacrifice/.test(cost), pain: /deals 1 damage to you/.test(rest), mill: /Mill a card/.test(cost), payGeneric: 0, colors: [], amount: 1, text: l };
-    const pg = cost.match(/\{(\d)\}/); if (pg) ab.payGeneric = +pg[1]; const pl = cost.match(/Pay (\d) life/); if (pl) { ab.pain = true; }
+    const pg = cost.match(/\{(\d)\}/); if (pg) ab.payGeneric = +pg[1]; const pl = cost.match(/Pay (\d) life/); if (pl) ab.pain = true;
+    const hy = cost.match(/\{([WUBRG])\/([WUBRG])\}/); if (hy) { const [x, y] = [hy[1], hy[2]]; out.push({ ...ab, payGeneric: 1, payHybrid: [x, y], pair: [x, y], outs: [[x, x], [x, y], [y, y]], colors: [x, y], amount: 2 }); continue; } // {G/U}, {T}: Add {G}{G}, {G}{U}, or {U}{U}
     if (/one mana of any color in your commander/.test(what)) { ab.identity = true; }
     else if (/one mana of any color|any type that a land you control could produce/.test(what)) { ab.colors = COLORS.slice(); if (/add three mana of that type instead/.test(rest) && c?.counters?.['+1/+1'] > 0) ab.amount = 3; }
     else if (/three mana of any one color/.test(what)) { ab.colors = COLORS.slice(); ab.amount = 3; }

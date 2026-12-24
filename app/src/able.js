@@ -67,7 +67,7 @@ export function canPlayNow(st, p, c) {
   const d = def(c); const main = myMain(st, p);
   if (isType(d, 'Land')) return c.zone === 'hand' && main && st.players[p].landDrops < E.landLimit(st, p);
   const instantish = /Instant/.test(d.type || '') || (d.kw || []).includes('Flash') || (E.planeName(st) === 'Akoum' && /Enchantment/.test(d.type || ''));
-  if (!instantish && !main) return false;
+  if ((!instantish && !main) || !A.costPayable(st, p, c)) return false;
   try { return !!E.autoPay(st, p, E.spellCost(st, p, c), 0); } catch { return false; }
 }
 // worth suggesting right now: payable, and it has something to target

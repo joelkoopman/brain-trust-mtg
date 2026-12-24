@@ -270,6 +270,7 @@ function castOptions(st, p, avoid) {
     if (multi && !extras.extraCounters) continue;
     if (kick) { const k = parseCost(kick[1]); const c2 = { ...cost, generic: cost.generic + k.generic }; for (const q of ['W', 'U', 'B', 'R', 'G', 'C']) c2[q] += k[q]; const p2 = E.autoPay(st, p, c2, x, 0); if (p2) { pay = p2; extras.kicked = true; } }
     if (over) { let p2 = null; try { p2 = E.autoPay(st, p, E.spellCost(st, p, c, { alt: 'overload' }), 0, 0); } catch { } const n = st.bf.filter(i => C(st, i).ctrl !== p && E.isArtifactNow(st, C(st, i))).length; if (p2 && n >= 3) { pay = p2; extras.alt = 'overload'; } }
+    if (!A.costPayable(st, p, c)) continue;
     if (extras.alt !== 'overload' && A.targetProblem(st, p, c, { face: o.face })) continue;
     const isCre = /Creature/.test(type); const cmc = f ? parseCost(f.mana_cost).generic + ['W', 'U', 'B', 'R', 'G'].reduce((t, k) => t + parseCost(f.mana_cost)[k], 0) : (d.cmc || 0);
     let score = cmc + x + (extras.squad || 0) * 2 + (extras.kicked ? 5 : 0) + (c.isCmd ? 4 : 0) + (isCre ? 2 : 0) + (nm === 'aggressive' && isCre && (d.kw || []).includes('Haste') ? 2 : 0);

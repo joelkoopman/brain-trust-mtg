@@ -119,6 +119,8 @@ export function workingModes(st, it) {
   return list.filter(o => { const probe = { ...it, mode: [o.v], tg: null }; const groups = safe(() => targetGroups(baseCtx(st, probe), s), []); if (!groups.length) return true;
     return groups.every(g => { const opts = safe(() => legal(st, probe, g), []); if (!opts.length) return false; if (!/destroy|exile|damage|counter target|return target .* owner/i.test(o.label || '')) return true; return opts.some(x => (x.owner ?? x.id) !== it.ctrl); }); }).map(o => o.v);
 }
+// An extra cost that needs a card (discard one, sacrifice one): is there one to pay it with?
+export function costPayable(st, p, c) { const name = def(c).name; const S = SCRIPTS[name]; const k = S?.spell?.cost; if (!k?.spec || !st.auto) return true; const it = { id: 'probe', kind: 'spell', iid: c.iid, ctrl: p, src: name, sc: { card: name, key: 'spell' }, from: c.zone, mode: [] }; const spec = safe(() => k.spec(baseCtx(st, it)), null); if (!spec || spec.type !== 'cards') return true; return (spec.options || []).filter(i => i !== c.iid).length >= (spec.min || 0); }
 export function probeModes(st, p, c) { const name = def(c).name; const S = SCRIPTS[name]; if (!S?.spell?.modes) return null; return workingModes(st, { id: 'probe', kind: 'spell', iid: c.iid, ctrl: p, src: name, sc: { card: name, key: 'spell' }, from: c.zone, mode: null }); }
 export function pendingAnnounce(st) {
   if (!st.auto) return null;
@@ -185,7 +187,7 @@ export function announce(st, a) {
       tg.push(pickList.slice(0, g.max));
     });
     if (!need.spec.optional && groups.some((g, i) => tg[i].length < Math.min(g.min, g.options.length))) return;
-    if (s.onTargets && s.onTargets(ctx, tg) === false) return;
+    if (s.onTargets && !it.copy && s.onTargets(ctx, tg) === false) return; // a copy has already been paid for
     setTargets(st, it, tg);
   }
   autoAnnounce(st, it);
@@ -284,7 +286,7 @@ export function choose(st, a) {
 function runItem(st, it, s, answers) {
   const ctx = runCtx(st, it, answers);
   const label = shortName(it.label || it.src);
-  if (it.costUnpaid) { E.log(st, it.ctrl, `${label}: its cost couldn't be paid, so it does nothing`, { auto: true }); return; }
+  if (it.costUnpaid) { E.log(st, it.ctrl, `${label}: its cost couldn't be paid, so it does nothing`, { auto: true }); if (it.kind === 'spell' && C(st, it.iid)) E.spellAway(st, it); return; }
   // targets: if every chosen target is gone or illegal, the spell or ability does nothing
   if (it.tg && it.targets.length) {
     const live = it.tg.map((g, gi) => g.filter(t => stillLegal(st, it, gi, t)));

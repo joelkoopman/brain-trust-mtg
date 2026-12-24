@@ -153,9 +153,14 @@ export function tapForMana(c) {
   const abs = E.manaAbilitiesOf(s, c).filter(a => a.tap && (a.amount ?? 1) > 0);
   const cmdCi = DB.cards[s.players[p].commander]?.ci || [];
   const opts = [];
-  abs.forEach(ab => { const cols = ab.identity ? cmdCi : ab.colors.length ? ab.colors : ['C']; cols.forEach(col => opts.push({ col, ab })); });
+  abs.forEach(ab => { if (ab.payGeneric) return; const cols = ab.identity ? cmdCi : ab.colors.length ? ab.colors : ['C']; cols.forEach(col => opts.push({ col, ab })); });
   const uniq = []; const seen = new Set(); for (const o of opts) { const k = o.col + (o.ab.pain && o.col !== 'C' ? 'p' : ''); if (!seen.has(k)) { seen.add(k); uniq.push(o); } }
   const fire = o => send({ t: 'addMana', iid: c.iid, color: o.col, amount: o.ab.amount || 1, sacrifice: o.ab.sacrifice, pain: o.ab.pain && o.col !== 'C' });
+  // {1}, {T}: Add {G}{W} and the like: the site pays the first part from your other sources
+  const filt = abs.filter(a => a.payGeneric).flatMap(ab => { c.tapped = true; let pay = null; try { for (const k of ab.payHybrid || [null]) { pay = E.autoPay(s, p, parseCost(k ? `{${k}}` : `{${ab.payGeneric}}`), 0); if (pay) break; } } finally { c.tapped = false; } return (ab.outs || (ab.pair ? [ab.pair] : (ab.identity ? cmdCi : ab.colors).map(k => Array(ab.amount || 1).fill(k)))).map(out => ({ out, pay, cost: ab.payHybrid ? `{${ab.payHybrid.join('/')}}` : `{${ab.payGeneric}}`, sac: ab.sacrifice })); });
+  const fireF = f => send({ t: 'addMana', iid: c.iid, color: f.out[0], amount: f.out.length, filter: f.out, pay: f.pay, sacrifice: f.sac });
+  if (filt.length) { if (!uniq.length && filt.length === 1 && filt[0].pay) return fireF(filt[0]); return openDialog('choice', { title: 'Tap ' + shortName(d.name) + ' for…', choices: [...uniq.map(o => ({ label: html`${manaText('{' + o.col + '}')}`, onClick: () => fire(o) })), ...filt.map(f => ({ label: html`Pay ${manaText(f.cost)}: ${manaText(f.out.map(k => '{' + k + '}').join(''))}${f.pay ? '' : ' (nothing to pay it with)'}`, onClick: () => f.pay && fireF(f) }))] }); }
+  if (!uniq.length) return ui.set({ toast: { text: `${shortName(d.name)} can't make mana right now`, ts: Date.now() } });
   if (uniq.length === 1) return fire(uniq[0]);
   openDialog('choice', { title: 'Tap ' + shortName(d.name) + ' for…', choices: uniq.map(o => ({ label: html`${manaText('{' + o.col + '}')}${o.ab.amount > 1 ? ' ×' + o.ab.amount : ''}${o.ab.pain && o.col !== 'C' ? ' (1 damage to you)' : ''}`, onClick: () => fire(o) })) });
 }

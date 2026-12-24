@@ -1055,12 +1055,12 @@ export function apply(st, a) {
         break;
       }
       case 'addMana': {
-        const c = C(st, a.iid); if (!c) break;
+        const c = C(st, a.iid); if (!c) break; if (a.pay) payMana(st, p, a.pay); // {1}, {T}: Add {G}{W}
         if (st.auto) artifactAbility(st, p, c);
         if (st.auto) luceaTap(st, p, c);
         if (st.auto && a.tap !== false && !c.tapped) manaExtras(st, p, c);
         if (a.tap !== false) c.tapped = true; if (a.sacrifice) move(st, a.iid, 'graveyard'); if (a.pain) lifeLoss(st, p, 1);
-        const pool = st.players[p].pool; pool[a.color] = (pool[a.color] || 0) + (a.amount || 1);
+        const pool = st.players[p].pool; if (Array.isArray(a.filter)) for (const k of a.filter) pool[k] = (pool[k] || 0) + 1; else pool[a.color] = (pool[a.color] || 0) + (a.amount || 1);
         if (st.auto && isLand(c)) for (const b of st.bf) { const e = C(st, b); if (e && e.ctrl === p && def(e).name === 'Caged Sun' && e.chosenColor === a.color) { pool[a.color] += 1; log(st, p, `Caged Sun adds an extra {${a.color}}`, { quiet: true }); } }
         if (st.auto) manaCreatureBonus(st, p, c);
         log(st, p, `${pname(st, p)} taps ${shortName(cname(st, a.iid))} for ${'{' + a.color + '}'.repeat(1)}${a.amount > 1 ? ' ×' + a.amount : ''}`, { quiet: true });
@@ -1287,7 +1287,7 @@ export function manaSources(st, p) {
       if (!colors.length) colors.push('C');
       const amount = ab.amount ?? 1; if (amount <= 0) return; // no counters yet: no mana
       const ovg = st.auto && isLand(c) && st.bf.some(b => { const e = C(st, b); return e && e.attachedTo === c.iid && def(e).name === 'Overgrowth'; }); // tapping it also adds {G}{G}
-      out.push({ iid: a, k, colors, amount, ovg, sacrifice: ab.sacrifice, pain: ab.pain && false, painColored: ab.pain, mill: ab.mill, payGeneric: ab.payGeneric, pair: ab.pair, land: isLand(c), cre: isCreature(st, c), name: d.name });
+      out.push({ iid: a, k, colors, amount, ovg, sacrifice: ab.sacrifice, pain: ab.pain && false, painColored: ab.pain, mill: ab.mill, payGeneric: ab.payGeneric, payHybrid: ab.payHybrid, outs: ab.outs, pair: ab.pair, land: isLand(c), cre: isCreature(st, c), name: d.name });
     });
   }
   return out;
@@ -1302,7 +1302,7 @@ function finishPay(cost, x, extra, r) {
   if (over > 0) { // which colors are left: colored needs first, then generic from {C} and the biggest piles
     const have = { ...r.pool }; for (const s of r.sources) for (const k of s.filter || Array(s.amount || 1).fill(s.color)) have[k] = (have[k] || 0) + 1;
     for (const k of ['W', 'U', 'B', 'R', 'G', 'C']) have[k] = (have[k] || 0) - (cost[k] || 0);
-    let g = gen; for (const k of ['C', 'W', 'U', 'B', 'R', 'G']) { const u = Math.min(Math.max(0, have[k]), k === 'C' ? g : 0); have[k] -= u; g -= u; }
+    let g = gen; for (const s of r.sources) if (s.fc) { have[s.fc]--; g -= s.fg; } for (const k of ['C', 'W', 'U', 'B', 'R', 'G']) { const u = Math.min(Math.max(0, have[k]), k === 'C' ? g : 0); have[k] -= u; g -= u; }
     while (g > 0) { const k = ['W', 'U', 'B', 'R', 'G'].sort((a, b) => have[b] - have[a])[0]; if (!(have[k] > 0)) break; have[k]--; g--; }
     const left = Object.fromEntries(Object.entries(have).filter(([, v]) => v > 0)); if (Object.keys(left).length) r.left = left;
   }
@@ -1310,7 +1310,14 @@ function finishPay(cost, x, extra, r) {
 }
 export function autoPay(st, p, cost, x = 0, extraGeneric = 0) {
   { const most = {}; let ovg = 0; for (const s of manaSources(st, p)) { most[s.iid] = Math.max(most[s.iid] || 0, s.amount - (s.payGeneric || 0)); if (s.ovg) ovg += 2; } if (Object.values(most).reduce((t, v) => t + v, 0) + ovg + totalOf(st.players[p].pool || {}) < totalOf(cost) + cost.generic + cost.X * x + extraGeneric) return null; } // can't possibly be enough
-  const r = payPlain(st, p, cost, x, extraGeneric, 3); if (r) return finishPay(cost, x, extraGeneric, r);
+  payTries = 0; const r = payPlain(st, p, cost, x, extraGeneric, 5); if (r) {
+    let best = finishPay(cost, x, extraGeneric, r); const over = totalOf(best.left || {});
+    if (over) for (const s of best.sources.filter(s => (s.amount || 1) - (s.fg || 0) <= over)) { // something may have been tapped for nothing: can it do without it?
+      const c = C(st, s.iid); c.tapped = true; let r2; try { payTries = 0; r2 = payPlain(st, p, cost, x, extraGeneric, 5); } finally { c.tapped = false; }
+      if (r2 && r2.sources.length < best.sources.length) { best = finishPay(cost, x, extraGeneric, r2); break; }
+    }
+    return best;
+  }
   if (!st.auto) return null;
   // Overgrowth: if the plain sources aren't enough, tap each enchanted land up front and count its extra {G}{G}
   const ovg = manaSources(st, p).filter(s => s.ovg); if (!ovg.length) return null;
@@ -1325,18 +1332,20 @@ export function autoPay(st, p, cost, x = 0, extraGeneric = 0) {
   return r2 ? { sources: [...forced, ...r2.sources], pool: r2.pool } : null;
 }
 // Ordinary sources first. If they can't do it, bring in ones that need mana themselves ({1}, {T}: Add {G}{W}), one at a time.
+let payTries = 0; // a limit on how many combinations of filter lands are tried, so an odd board can't freeze the page
 function payPlain(st, p, cost, x, extraGeneric, depth) {
+  if (++payTries > 600) return null;
   const r = autoPayCore(st, p, cost, x, extraGeneric); if (r || !depth) return r;
   const tried = new Set();
   for (const f of manaSources(st, p).filter(s => s.payGeneric)) {
-    const sig = f.payGeneric + ':' + (f.pair || f.colors).join('') + ':' + f.amount + ':' + !!f.sacrifice; if (tried.has(sig)) continue; tried.add(sig); // another just like one that didn't help
+    const sig = f.payGeneric + ':' + !!f.payHybrid + ':' + (f.pair || f.colors).join('') + ':' + f.amount + ':' + !!f.sacrifice; if (tried.has(sig)) continue; tried.add(sig); // another just like one that didn't help
     const base = { W: cost.W, U: cost.U, B: cost.B, R: cost.R, G: cost.G, C: cost.C, X: 0, generic: cost.generic + cost.X * x + extraGeneric };
-    const makes = f.pair ? [f.pair] : f.colors.filter((k, i) => base[k] > 0 || i === 0).map(k => Array(f.amount).fill(k));
-    for (const out of makes) {
-      const c2 = { ...base }; let g = c2.generic; for (const k of out) { if (c2[k] > 0) c2[k]--; else if (g > 0) g--; } c2.generic = g + f.payGeneric;
-      if (totalOf(c2) + c2.generic >= totalOf(base) + base.generic && out.every(k => !(base[k] > 0))) continue; // it wouldn't help
+    const makes = f.outs || (f.pair ? [f.pair] : f.colors.filter((k, i) => base[k] > 0 || i === 0).map(k => Array(f.amount).fill(k)));
+    for (const out of makes) for (const pc of f.payHybrid || [null]) {
+      const c2 = { ...base }; let g = c2.generic; for (const k of out) { if (c2[k] > 0) c2[k]--; else if (g > 0) g--; } c2.generic = g + (pc ? 0 : f.payGeneric); if (pc) c2[pc]++;
+      if (totalOf(c2) + c2.generic >= totalOf(base) + base.generic && !out.some(k => base[k] > 0)) continue; // it wouldn't help
       const c = C(st, f.iid); c.tapped = true; let r2; try { r2 = payPlain(st, p, c2, 0, 0, depth - 1); } finally { c.tapped = false; }
-      if (r2) return { sources: [...r2.sources, { iid: f.iid, color: out[0], amount: out.length, filter: out, fg: f.payGeneric, sacrifice: f.sacrifice, pain: f.painColored && out[0] !== 'C', mill: f.mill }], pool: r2.pool };
+      if (r2) return { sources: [...r2.sources, { iid: f.iid, color: out[0], amount: out.length, filter: out, fg: f.payGeneric, ...(pc ? { fc: pc } : {}), sacrifice: f.sacrifice, pain: f.painColored && out[0] !== 'C', mill: f.mill }], pool: r2.pool };
     }
   }
   return null;
@@ -1349,7 +1358,7 @@ function autoPayCore(st, p, cost, x = 0, extraGeneric = 0, exclude = null) {
   let srcs = manaSources(st, p).filter(s => !s.payGeneric && !(exclude && exclude.has(s.iid)));
   // prefer: lands, fewer colors, non-sacrifice, non-pain
   const score = s => (s.land ? 0 : 10) + (s.sacrifice ? 50 : 0) + (s.mill ? 20 : 0) + s.colors.length + (s.painColored ? 3 : 0);
-  srcs.sort((a, b) => score(a) - score(b));
+  srcs.sort((a, b) => score(a) - score(b) || b.amount - a.amount);
   const used = new Set(); const pay = [];
   const colored = []; for (const k of ['W', 'U', 'B', 'R', 'G', 'C']) for (let i = 0; i < need[k]; i++) colored.push(k);
   // sort colored needs by scarcity
@@ -1359,21 +1368,21 @@ function autoPayCore(st, p, cost, x = 0, extraGeneric = 0, exclude = null) {
     const col = colored[i];
     for (const s of srcs) {
       if (used.has(s.iid) || !s.colors.includes(col)) continue;
-      used.add(s.iid); pay.push({ iid: s.iid, color: col, amount: s.amount, sacrifice: s.sacrifice, pain: s.painColored && col !== 'C', mill: s.mill });
+      used.add(s.iid); const entry = { iid: s.iid, color: col, amount: s.amount, sacrifice: s.sacrifice, pain: s.painColored && col !== 'C', mill: s.mill }; pay.push(entry);
       // multi-mana sources can cover additional same-colour needs
       let extra = s.amount - 1; let j = i + 1; const covered = [];
       while (extra > 0 && j < colored.length && colored[j] === col) { covered.push(j); extra--; j++; }
-      if (bt(j)) { pay[pay.length - 1].spare = extra; return true; }
+      if (bt(j)) { entry.spare = extra; return true; }
       used.delete(s.iid); pay.pop();
     }
     return false;
   }
   if (!bt(0)) return null;
-  let g = need.generic; const forGen = s => score(s) + (s.cre ? 6 : 0) + (!s.land && !s.cre && !s.sacrifice && !s.mill && s.colors.every(k => k === 'C') ? -12 : 0); srcs = srcs.slice().sort((a, b) => forGen(a) - forGen(b)); // generic: colorless rocks first, creatures last
+  let g = need.generic; const forGen = s => score(s) + (s.cre ? 6 : 0) + (!s.land && !s.cre && !s.sacrifice && !s.mill && s.colors.every(k => k === 'C') ? -12 : 0); srcs = srcs.slice().sort((a, b) => forGen(a) - forGen(b) || b.amount - a.amount); const ci = DB.cards[st.players[p].commander]?.ci || []; // generic: colorless rocks first, creatures last
   for (const pp of pay) { const sp = pp.spare || 0; const u = Math.min(sp, g); g -= u; }
   for (const s of srcs) {
     if (g <= 0) break; if (used.has(s.iid)) continue;
-    used.add(s.iid); const col = s.colors.includes('C') ? 'C' : s.colors[0];
+    used.add(s.iid); const col = s.colors.includes('C') ? 'C' : s.colors.find(k => ci.includes(k)) || s.colors[0]; // what's left over should be a color it can use
     pay.push({ iid: s.iid, color: col, amount: s.amount, sacrifice: s.sacrifice, pain: s.painColored && col !== 'C', mill: s.mill, gen: true }); g -= s.amount;
   }
   if (g > 0) return null;
