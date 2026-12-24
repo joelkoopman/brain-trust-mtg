@@ -14,6 +14,10 @@ This repo is **public**. Hosting logins, server names, where passwords are kept,
 - **Eight precon decks:**
   - Final Fantasy: Revival Trance, Limit Break, Counter Blitz, Scions & Spellcraft
   - Warhammer 40K: Forces of the Imperium, Necron Dynasties, The Ruinous Powers, Tyranid Swarm
+- **Computer styles.** Each computer seat is Timid, Normal or Aggressive. You pick it when seating, and can change it mid-game from the ⋯ menu. All three play with the same care; they differ in how much risk they take.
+- **Tips.** One private line above your hand points out things you might miss (lethal, danger next turn, a trigger, an unused ability). Turn it off from the ⋯ menu. No AI is involved.
+- **"What am I missing?"** sends the board and your own hand to Claude and shows the answer only to you.
+- **Life changes** float up beside the life total, and lifelink is written in the log.
 - **Planechase** is optional per table. There are 45 planes, enough for 4 players.
 - **Automation is on by default.** The scripted cards handle their own targets, choices and effects. With automation off, the table works as a manual tabletop, and planes put reminders on the stack instead of acting.
 - **Ability icons.** Every creature shows icons for its abilities, and there is an "Icon key" legend.
@@ -70,7 +74,10 @@ app/
     auto.js          automation runtime: preparing triggers/spells/abilities, targets, decisions (questions), ward
     scripts.js       per-card scripts for every card in the 8 decks, plus 45 plane scripts
     cards.js         card database access, keyword parsing, trigger detection from card text
-    bot.js           the computer player
+    bot.js           the computer player (styles, casting, reactions, abilities, combat)
+    able.js          what a player can do right now: castable cards, usable abilities, how they're paid (shared by table, tips, computer)
+    tips.js          works out the private tips (pure rules, no UI)
+    ui_tips.js       the tips line and the "What am I missing?" panel
     store.js         GameController: Firebase sync, replay, undo/rewind with checkpoints, driving the computer seats
     net.js           Firebase layer (and a local stub for ?local=1)
     main.js          lobby, table setup, records, routing
@@ -148,6 +155,16 @@ There are also two special actions:
 - If a computer's move doesn't change the game, it pauses and shows "Computer paused · Continue it".
 - An Undo while computers are playing also pauses them.
 - It follows must-attack and goad rules and uses the planar die.
+- `STYLES` at the top of `bot.js` holds the numbers that make the three styles different. `cardValue` is the scale they're measured on (a plain 3/3 for three mana is about 10).
+- It acts in five places: its main phases (`castOptions`, `abilityMove`, `otherMove`), when an opponent's spell is on the stack (`respondMove`), before it declares blocks (`defendMove`), after its own attack is blocked (`trickMove`), and combat (`planAttack`, `planBlocks`).
+- `WAITS` lists cards it only casts at the right moment. `USES` lists which activated abilities it uses, and when.
+- A mistake in one of the optional parts is caught by `safe()` and skipped, so it can't stop the game. The simulators count those as problems.
+
+**Tips and private advice:**
+
+- `tipsFor(st, me)` may only use what that player can see. `test/engine/tipsim.mjs` checks that it never points at someone else's hidden card and never changes the game.
+- Trigger tips try the play on a copy of the game (`sandbox`) and look at what triggers.
+- "What am I missing?" uses `claude-sonnet-5-6`, straight from the browser with the judge's key. Nothing about it is written to Firebase, because it includes the player's hand.
 
 **Planechase:**
 
@@ -202,6 +219,8 @@ Simulators (in `test/engine`):
 SEATS=3 node botsim.mjs 30                 # 30 computer-only games; SEATS=2..4, PC=1 for Planechase
 SEATS=4 PC=1 MAXTURNS=120 node botsim.mjs 115 100   # games 100-114 (args: end index, start index)
 DECKS=all node soak.mjs                    # automation soak test with replay checks
+STYLES=timid,normal,aggressive USED=1 node botsim.mjs 60   # mixed styles; USED=1 lists reactions and abilities used
+SAMPLE=1 node tipsim.mjs 6                 # tips across whole games, with samples of the wording
 node v1eq.mjs                              # automation off must match the original engine exactly
 (cd ../review2 && node mixed_sim.mjs)      # people and computers mixed
 (cd ../review3 && node cp_undo_check.mjs)  # undo/rewind checkpoints vs full replay
@@ -213,6 +232,7 @@ Browser checks (`test/browser`) need Playwright with Chromium and the local serv
 PORT=8768 python3 test/browser/w7.py       # computer play, undo, pause/continue
 PORT=8768 python3 test/browser/w8.py       # Planechase UI
 PORT=8768 python3 test/browser/w9.py       # phase bar at 1280/1440
+PORT=8768 python3 test/browser/v4.py       # styles, tips, private advice (Claude is faked), life changes; SIZE=1280x720 to change size
 PORT=8768 python3 test/browser/u04_phasebar.py
 PORT=8768 python3 test/browser/u04b_phasebar_bots.py   # with "Computer paused" showing, 4 seats
 ```
