@@ -90,14 +90,17 @@ function Seating({ g, meta, user }) {
   const local = net.isLocal();
   const taken = Object.entries(seats).filter(([, s]) => s);
   const mine = taken.filter(([, s]) => s.uid === user.uid);
-  const addBot = (i) => { const deck = Object.keys(DB.decks)[(i + 4) % Object.keys(DB.decks).length]; const used = new Set(taken.filter(([, x]) => x.bot).map(([, x]) => x.name)); let k = 1; while (used.has(k === 1 ? 'Computer' : `Computer ${k}`)) k++; net.setSeat(g.id, i, { bot: true, uid: 'bot-' + i, name: k === 1 ? 'Computer' : `Computer ${k}`, deck, commander: DB.decks[deck].commander }); };
+  // computers are named after their commander, so the log is easy to follow; a name you type yourself is kept
+  const botName = (cmd, i) => { const used = new Set(taken.filter(([k, x]) => +k !== i).map(([, x]) => x.name)); let nm = shortName(cmd).split(/ (?:the|of|with) /)[0]; if (nm.length > 14) nm = nm.split(' ').slice(-2).join(' '); if (nm.length > 14) nm = nm.split(' ').pop(); const base = `${nm} (CPU)`; let k = 1; while (used.has(k === 1 ? base : base.replace(')', ` ${k})`))) k++; return k === 1 ? base : base.replace(')', ` ${k})`); };
+  const reName = (s, i, cmd) => s.bot && (/\(CPU(?: \d)?\)$/.test(s.name) || /^Computer(?: \d)?$/.test(s.name)) ? { name: botName(cmd, i) } : {};
+  const addBot = (i) => { const deck = Object.keys(DB.decks)[(i + 4) % Object.keys(DB.decks).length]; const cmd = DB.decks[deck].commander; net.setSeat(g.id, i, { bot: true, uid: 'bot-' + i, name: botName(cmd, i), style: 'normal', deck, commander: cmd }); };
   const sit = (i) => { const deck = Object.keys(DB.decks)[i % 4]; net.setSeat(g.id, i, { uid: user.uid, name: local ? ['Joel', 'Sam', 'Alex', 'Pat'][i] : user.name, deck, commander: DB.decks[deck].commander }); };
   const [dealing, setDealing] = useState(false);
   const start = async () => {
     if (dealing || g.state.players.length || g.actions.length) return; setDealing(true);
     const list = Object.keys(seats).sort().map(k => seats[k]).filter(Boolean);
     const first = rand32() % list.length;
-    await g.send({ t: 'setup', p: 0, seats: list.map(s => ({ uid: s.uid, name: s.name, deck: s.deck, commander: s.commander, ...(s.bot ? { bot: true } : {}) })), seed: rand32(), first, auto: meta.auto !== false, quick: true, planechase: !!meta.planechase });
+    await g.send({ t: 'setup', p: 0, seats: list.map(s => ({ uid: s.uid, name: s.name, deck: s.deck, commander: s.commander, ...(s.bot ? { bot: true, style: s.style || 'normal' } : {}) })), seed: rand32(), first, auto: meta.auto !== false, quick: true, planechase: !!meta.planechase });
     await net.setMeta(g.id, { status: 'playing', startedAt: Date.now(), players: list.map(s => s.name).join(', '), botsPaused: false, botsWhy: '' });
   };
   return html`<main class="seating">
@@ -109,8 +112,9 @@ function Seating({ g, meta, user }) {
           <div class="sc-body">
             <div class="sc-name"><i class="dot" style=${{ background: SEAT_COLORS[i] }}></i>${isMine && (local || s.bot) ? html`<input value=${s.name} onInput=${e => net.setSeat(g.id, i, { ...s, name: e.target.value })} />` : s.name}${s.bot ? html`<span class="bot-tag" title="Played by the site">computer</span>` : ''}</div>
             ${isMine ? html`
-              <label>Deck<select value=${s.deck} onChange=${e => { const d = e.target.value; net.setSeat(g.id, i, { ...s, deck: d, commander: DB.decks[d].commander }); }}>${[...new Set(Object.values(DB.decks).map(deckSeries))].map(ser => html`<optgroup label=${ser}>${Object.keys(DB.decks).filter(d => deckSeries(DB.decks[d]) === ser).map(d => html`<option value=${d} selected=${d === s.deck}>${d}</option>`)}</optgroup>`)}</select></label>
-              <label>Commander<select value=${s.commander} onChange=${e => net.setSeat(g.id, i, { ...s, commander: e.target.value })}>${legalCommanders(DB.decks[s.deck]).map(c => html`<option value=${c}>${c}</option>`)}</select></label>
+              <label>Deck<select value=${s.deck} onChange=${e => { const d = e.target.value; net.setSeat(g.id, i, { ...s, deck: d, commander: DB.decks[d].commander, ...reName(s, i, DB.decks[d].commander) }); }}>${[...new Set(Object.values(DB.decks).map(deckSeries))].map(ser => html`<optgroup label=${ser}>${Object.keys(DB.decks).filter(d => deckSeries(DB.decks[d]) === ser).map(d => html`<option value=${d} selected=${d === s.deck}>${d}</option>`)}</optgroup>`)}</select></label>
+              <label>Commander<select value=${s.commander} onChange=${e => net.setSeat(g.id, i, { ...s, commander: e.target.value, ...reName(s, i, e.target.value) })}>${legalCommanders(DB.decks[s.deck]).map(c => html`<option value=${c}>${c}</option>`)}</select></label>
+              ${s.bot ? html`<label>Style<select value=${s.style || 'normal'} title="Every style plays carefully. Timid holds back more, aggressive takes more risks and sticks with one target." onChange=${e => net.setSeat(g.id, i, { ...s, style: e.target.value })}>${[['timid', 'Timid'], ['normal', 'Normal'], ['aggressive', 'Aggressive']].map(([k, l]) => html`<option value=${k} selected=${k === (s.style || 'normal')}>${l}</option>`)}</select></label><div class="hint style-hint">${{ timid: 'Guards itself and attacks when it\'s safe.', normal: 'A balance of attack and defense.', aggressive: 'Attacks hard and sticks with one target.' }[s.style || 'normal']}</div>` : ''}
               <button class="btn small ghost" onClick=${() => net.setSeat(g.id, i, null)}>${s.bot ? 'Remove computer' : 'Leave seat'}</button>`
             : html`<div>${s.deck}</div><div class="hint">${s.commander}</div>`}
           </div>` : html`<div class="seat-empty"><button class="btn" disabled=${!local && mine.length > 0} onClick=${() => sit(i)}>Sit here</button><button class="btn ghost small" title="Fill this seat with a computer player" onClick=${() => addBot(i)}>+ Computer player</button></div>`}

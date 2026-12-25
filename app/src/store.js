@@ -14,7 +14,7 @@ export function createStore(init) {
     sub(f) { subs.add(f); return () => subs.delete(f); },
   };
 }
-export const ui = createStore({ menu: null, dialog: null, preview: null, pick: null, toast: null, attack: {}, block: {}, pendingBlocker: null, logOpen: true, sound: localStorage.getItem('bt-sound') !== '0', hotseat: 0, pings: {}, stackCenter: localStorage.getItem('bt-stack-center') !== '0', dragging: null, dropOver: null });
+export const ui = createStore({ menu: null, dialog: null, preview: null, pick: null, toast: null, attack: {}, block: {}, pendingBlocker: null, logOpen: true, sound: localStorage.getItem('bt-sound') !== '0', hotseat: 0, pings: {}, stackCenter: localStorage.getItem('bt-stack-center') !== '0', tips: localStorage.getItem('bt-tips') !== '0', tipCards: [], dragging: null, dropOver: null });
 export function useStore(store) { const [s, set] = useState(store.get()); useEffect(() => store.sub(set), [store]); return s; }
 // Re-render only when the selected part changes (a hover or a toast shouldn't redraw the whole table).
 const shallowEq = (a, b) => { if (a === b) return true; if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false; const ka = Object.keys(a), kb = Object.keys(b); return ka.length === kb.length && ka.every(k => a[k] === b[k]); };
@@ -82,7 +82,7 @@ export class GameController {
     if (this.state.droppedSeq === this.actions.length) return; // someone else moved first, so this move was dropped: the next tick tries again
     if (this.botSig() !== L.sig) return;
     const a = L.a;
-    if (a.iid && ['cast', 'playLand', 'activate'].includes(a.t)) { (this.botAvoid[L.p] = this.botAvoid[L.p] || new Set()).add(a.iid); return; }
+    if (a.iid && ['cast', 'playLand', 'activate', 'batch', 'move'].includes(a.t)) { (this.botAvoid[L.p] = this.botAvoid[L.p] || new Set()).add(a.iid); return; }
     if (this.isBotDriver()) net.setMeta(this.id, { botsPaused: true, botsWhy: 'The computer got stuck and stopped. Do its move by hand, or press Let the computer continue.' }).catch(() => { });
   }
   botTick() {
@@ -94,17 +94,23 @@ export class GameController {
     const order = d ? [d.who] : st.players.map((_, i) => (st.turn.active + i) % st.players.length);
     for (const p of order) {
       if (!st.players[p]?.bot || st.players[p].lost) continue;
-      let m = null; try { m = botMove(st, p, this.botAvoid[p]); } catch (e) { console.error('computer move failed', e); }
+      let m = null; try { m = botMove(st, p, this.botAvoid[p]); } catch (e) { console.error('computer move failed', e); this.pauseBots('The computer hit a problem and stopped. Do its move by hand, or press Continue it to let it try again.'); return; }
       if (!m) continue;
       const seq = st.seq;
+      // the pause before a move runs once per move: other people's clicks in the meantime don't start it over
+      const where = [st.turn.n, st.turn.step, st.stack.map(x => x.id), d ? [d.itemId, d.step, st.decision?.answers?.length] : null];
+      const k = JSON.stringify([where, p, m.a]); const now = Date.now(); if (this.botDue?.k !== k) this.botDue = { k, at: now + (PACE[m.kind] || 800) };
       this.botT = setTimeout(async () => {
         this.botT = null;
         if (this.closed || this.state.seq !== seq || this.meta?.botsPaused) return this.botTick();
-        const sig = this.botSig();
-        const key = await this.send({ ...m.a, p, after: seq, bot: true });
+        this.botDue = null; const sig = this.botSig();
+        let key; try { key = await this.send({ ...m.a, p, after: seq, bot: true }); } catch (e) { console.error('computer move not saved', e); if (!this.closed && !this.botT) this.botT = setTimeout(() => this.botTick(), 3000); return; }
         this.botLast = { key, p, a: m.a, sig };
+        // the same move made over and over at the same point means it's stuck, even if the log keeps moving
+        this.botSame = this.botSame?.same === k ? { same: k, n: this.botSame.n + 1 } : { same: k, n: 1 };
+        if (this.botSame.n >= 6 && !['pass', 'next'].includes(m.a.t)) { this.botSame = null; this.pauseBots('The computer got stuck and stopped. Do its move by hand, or press Continue it to let it try again.'); return; }
         if (this.lastAction()?.key === key) this.botCheckProgress();
-      }, PACE[m.kind] || 800);
+      }, Math.max(0, this.botDue.at - now));
       return;
     }
   }

@@ -65,11 +65,11 @@ export function activatedAbilities(d) {
       continue;
     }
     if (/^(As |When|Whenever|At |If |Each |Choose)/.test(m[1])) continue;
-    out.push({ cost: m[1], effect: m[2], text: l, mana: /^Add /.test(m[2]) && !/Sacrifice another|Sacrifice a creature/.test(m[1]) });
+    out.push({ cost: m[1], effect: m[2], text: l, mana: /^Add /.test(m[2]) && !/Sacrifice another|Sacrifice a creature|Remove X/.test(m[1]) });
   }
   // keyword-only lines like "Equip {2}" / "Crew 2" / "Ninjutsu {1}{R}"
   for (const raw of (d.text || '').split('\n')) {
-    const l = raw.replace(/\([^)]*\)/g, '').trim();
+    const l = raw.replace(/\([^)]*\)/g, '').trim().replace(/^[A-Z][\w'’ !-]* — (?=Equip \{)/, ''); // "Krishna — Equip {3}"
     let m;
     if ((m = l.match(/^Equip( legendary creature)? (\{[^ ]+\})$/))) out.push({ cost: m[2], effect: m[1] ? 'Attach to target legendary creature you control.' : 'Attach to target creature you control.', text: l, keyword: 'Equip', sorcery: true });
     else if ((m = l.match(/^Crew (\d+)$/))) out.push({ cost: 'Tap creatures with total power ' + m[1], effect: 'This Vehicle becomes an artifact creature until end of turn.', text: l, keyword: 'Crew', crew: +m[1] });
@@ -83,14 +83,15 @@ export function activatedAbilities(d) {
 // Mana abilities: [{tap, sacrifice, payGeneric, pain, mill, colors:[...], amount, anyColor, identity}]
 export function manaAbilities(d, c) {
   const out = [];
-  const src = (d.text || '').split('\n').map(s => s.replace(/^\(|\)$/g, '').trim());
+  const src = (d.text || '').split('\n').map(s => s.replace(/^\(|\)$/g, '').trim()).filter(s => !/^[^:]*["(]/.test(s)); // not reminder text, and not abilities it gives to something else
   for (const l of src) {
     const m = l.match(/^(.*?): Add (.+?)\.(.*)$/);
     if (!m) continue;
     const cost = m[1], what = m[2], rest = m[3] || '';
-    if (/Tap an untapped|Sacrifice another|Sacrifice a creature/.test(cost)) continue;
+    if (/Tap an untapped|Sacrifice another|Sacrifice a creature|Remove X/.test(cost)) continue;
     const ab = { tap: /\{T\}/.test(cost), sacrifice: /Sacrifice/.test(cost), pain: /deals 1 damage to you/.test(rest), mill: /Mill a card/.test(cost), payGeneric: 0, colors: [], amount: 1, text: l };
-    const pg = cost.match(/\{(\d)\}/); if (pg) ab.payGeneric = +pg[1];
+    const pg = cost.match(/\{(\d)\}/); if (pg) ab.payGeneric = +pg[1]; const pl = cost.match(/Pay (\d) life/); if (pl) ab.pain = true;
+    const hy = cost.match(/\{([WUBRG])\/([WUBRG])\}/); if (hy) { const [x, y] = [hy[1], hy[2]]; out.push({ ...ab, payGeneric: 1, payHybrid: [x, y], pair: [x, y], outs: [[x, x], [x, y], [y, y]], colors: [x, y], amount: 2 }); continue; } // {G/U}, {T}: Add {G}{G}, {G}{U}, or {U}{U}
     if (/one mana of any color in your commander/.test(what)) { ab.identity = true; }
     else if (/one mana of any color|any type that a land you control could produce/.test(what)) { ab.colors = COLORS.slice(); if (/add three mana of that type instead/.test(rest) && c?.counters?.['+1/+1'] > 0) ab.amount = 3; }
     else if (/three mana of any one color/.test(what)) { ab.colors = COLORS.slice(); ab.amount = 3; }
@@ -101,7 +102,7 @@ export function manaAbilities(d, c) {
     } else {
       const syms = [...what.matchAll(/\{([WUBRGC])\}/g)].map(x => x[1]);
       if (/ or /.test(what)) ab.colors = [...new Set(syms)];
-      else { ab.colors = [syms[0]]; ab.amount = syms.length; }
+      else { ab.colors = [syms[0]]; ab.amount = syms.length; if (new Set(syms).size > 1) ab.pair = syms; } // pair: one of each, like {G}{W}
     }
     out.push(ab);
   }

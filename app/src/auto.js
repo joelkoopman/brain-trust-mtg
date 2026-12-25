@@ -73,6 +73,16 @@ export function targetProblem(st, p, c, opts = {}) {
   for (const g of groups) if ((g.min ?? 1) > 0 && !safe(() => legal(st, item, g), [1]).length) return `There's nothing it can target right now (${(g.prompt || 'target').replace(/\?$/, '')}).`;
   return null;
 }
+// What a spell or ability could target right now: one list of options per target, or null when it has no targets (or picks a mode first).
+export function targetOptions(st, p, c, opts = {}) {
+  const name = opts.via || def(c).name; const S = SCRIPTS[name]; if (!S || !st.auto) return null;
+  const i = opts.actText != null ? (S.act || []).findIndex(x => x.match.test(opts.actText)) : -1;
+  const key = opts.actText != null ? (i < 0 ? null : 'act' + i) : opts.key || (opts.face === 1 && S.adventure ? 'adventure' : 'spell');
+  const s = key && (i >= 0 ? S.act[i] : S[key]); if (!s || s.modes) return null;
+  const item = { id: 'probe', kind: opts.actText != null ? 'ability' : opts.key ? 'trigger' : 'spell', iid: c.iid, ctrl: p, src: name, sc: { card: name, key }, from: c.zone, alt: opts.alt, mode: [] };
+  const groups = safe(() => targetGroups(baseCtx(st, item), s), []); if (!groups.length) return null;
+  return groups.map(g => ({ prompt: g.prompt, min: g.min ?? 1, max: g.max ?? 1, options: safe(() => legal(st, item, g), []) }));
+}
 export function actIsScripted(name, text) { const S = SCRIPTS[name]; return !!(S && S.act && S.act.some(x => x.match.test(text || ''))); }
 export function prepareActivated(st, item, c, a) {
   const name = a.via || def(c).name; const S = SCRIPTS[name]; if (!S || !S.act) return;
@@ -87,7 +97,7 @@ export function prepareActivated(st, item, c, a) {
 // ---------------------------------------------------------------- announce: modes, special costs, targets
 function modeSpec(ctx, s) {
   const m = typeof s.modes === 'function' ? s.modes(ctx) : s.modes;
-  return { type: 'mode', prompt: m.prompt || ((m.max ?? 1) > 1 ? ((m.min ?? 1) > 0 ? 'Choose one or more' : 'Choose any number') : 'Choose one'), options: m.list.map((label, i) => ({ v: i, label })), min: m.min ?? 1, max: m.max ?? 1, extra: m.extra };
+  return { type: 'mode', prompt: m.prompt || ((m.max ?? 1) > 1 ? ((m.min ?? 1) > 0 ? 'Choose one or more' : 'Choose any number') : 'Choose one'), options: m.list.map((label, i) => ({ v: i, label })).filter(o => !m.can || m.can(ctx, o.v)), min: m.min ?? 1, max: m.max ?? 1, extra: m.extra };
 }
 function targetGroups(ctx, s) { if (!s.targets) return []; const g = typeof s.targets === 'function' ? s.targets(ctx) : s.targets; return (g || []).filter(Boolean); }
 export function announceNeed(st, it) {
@@ -102,6 +112,16 @@ export function announceNeed(st, it) {
   }
   return null;
 }
+// Of a "choose one" spell or ability on the stack, the modes that would have a target its controller wants (an opponent's thing for harm).
+export function workingModes(st, it) {
+  const s = getScript(it); if (!s || !s.modes) return [];
+  const list = modeSpec(baseCtx(st, it), s).options;
+  return list.filter(o => { const probe = { ...it, mode: [o.v], tg: null }; const groups = safe(() => targetGroups(baseCtx(st, probe), s), []); if (!groups.length) return true;
+    return groups.every(g => { const opts = safe(() => legal(st, probe, g), []); if (!opts.length) return false; if (!/destroy|exile|damage|counter target|return target .* owner/i.test(o.label || '')) return true; return opts.some(x => (x.owner ?? x.id) !== it.ctrl); }); }).map(o => o.v);
+}
+// An extra cost that needs a card (discard one, sacrifice one): is there one to pay it with?
+export function costPayable(st, p, c) { const name = def(c).name; const S = SCRIPTS[name]; const k = S?.spell?.cost; if (!k?.spec || !st.auto) return true; const it = { id: 'probe', kind: 'spell', iid: c.iid, ctrl: p, src: name, sc: { card: name, key: 'spell' }, from: c.zone, mode: [] }; const spec = safe(() => k.spec(baseCtx(st, it)), null); if (!spec || spec.type !== 'cards') return true; return (spec.options || []).filter(i => i !== c.iid).length >= (spec.min || 0); }
+export function probeModes(st, p, c) { const name = def(c).name; const S = SCRIPTS[name]; if (!S?.spell?.modes) return null; return workingModes(st, { id: 'probe', kind: 'spell', iid: c.iid, ctrl: p, src: name, sc: { card: name, key: 'spell' }, from: c.zone, mode: null }); }
 export function pendingAnnounce(st) {
   if (!st.auto) return null;
   for (let i = st.stack.length - 1; i >= 0; i--) { const it = st.stack[i]; if (!it.sc) continue; const n = announceNeed(st, it); if (n) return { item: it, ...n }; }
@@ -152,13 +172,14 @@ export function announce(st, a) {
   if (need.step === 'mode') {
     const v = (Array.isArray(a.mode) ? a.mode : [a.mode]).map(Number).filter(i => need.spec.options.some(o => o.v === i));
     if (v.length < need.spec.min || v.length > need.spec.max) return;
+    if (s.modes?.pay && s.modes.pay(ctx, v) === false) return;
     it.mode = v;
     E.log(st, a.p, `${shortName(it.label || it.src)}: ${v.map(i => need.spec.options[i].label).join(' + ')}`, { auto: true });
   } else if (need.step === 'cost') {
     if (s.cost.pay(ctx, a.cost) === false) return;
     it.costPaid = true; it.costInfo = a.cost;
   } else if (need.step === 'targets') {
-    const groups = need.spec.groups; const chosen = Array.isArray(a.tg) ? a.tg : [];
+    const groups = need.spec.groups; const chosen = Array.isArray(a.tg) ? a.tg : Object.assign([], a.tg || {}); // the database turns lists with empty places into objects
     const tg = [];
     groups.forEach((g, i) => {
       let pickList = (chosen[i] || []).filter(t => g.options.some(o => o.kind === t.kind && o.id === t.id));
@@ -166,6 +187,7 @@ export function announce(st, a) {
       tg.push(pickList.slice(0, g.max));
     });
     if (!need.spec.optional && groups.some((g, i) => tg[i].length < Math.min(g.min, g.options.length))) return;
+    if (s.onTargets && !it.copy && s.onTargets(ctx, tg) === false) return; // a copy has already been paid for
     setTargets(st, it, tg);
   }
   autoAnnounce(st, it);
@@ -224,7 +246,7 @@ export function resolveScripted(st, answers) {
   } catch (e) {
     restore(st, snap, keepLog, logLen);
     // keep the random seed this resolution started with, so anything rolled before the question comes out the same when it's answered
-    if (e instanceof Pause) { st.decision = { id: it.id, who: e.who, spec: e.spec, answers, src: it.src, label: it.label || it.src, iid: it.iid, seed: st.actSeed }; return; }
+    if (e instanceof Pause) { st.decision = { id: it.id, who: e.who, spec: e.spec, answers, src: it.src, label: it.label || it.src, iid: it.iid, seed: st.actSeed }; if (st.players[e.who]?.lost) skipDecisionOf(st, e.who); return; }
     // a script bug: fall back to resolving it by hand, as in version 1
     console.error(e);
     const top = st.stack[st.stack.length - 1]; top.sc = null; top.scriptError = String(e.message || e);
@@ -264,7 +286,7 @@ export function choose(st, a) {
 function runItem(st, it, s, answers) {
   const ctx = runCtx(st, it, answers);
   const label = shortName(it.label || it.src);
-  if (it.costUnpaid) { E.log(st, it.ctrl, `${label}: its cost couldn't be paid, so it does nothing`, { auto: true }); return; }
+  if (it.costUnpaid) { E.log(st, it.ctrl, `${label}: its cost couldn't be paid, so it does nothing`, { auto: true }); if (it.kind === 'spell' && C(st, it.iid)) E.spellAway(st, it); return; }
   // targets: if every chosen target is gone or illegal, the spell or ability does nothing
   if (it.tg && it.targets.length) {
     const live = it.tg.map((g, gi) => g.filter(t => stillLegal(st, it, gi, t)));
@@ -298,6 +320,7 @@ function baseCtx(st, it) {
     st, it, me: it.ctrl, src: it.iid, data: it.data || {}, mode: it.mode || [], lki: it.lki || {},
     colors: c => E.colorsOf(st, C(st, c?.iid ?? c) || c),
     landLimit: (p = it.ctrl) => E.landLimit(st, p),
+    log: msg => E.log(st, it.ctrl, `${shortName(it.src)}: ${msg}`, { auto: true }),
     get card() { return C(st, it.iid); },
     get x() { return it.x ?? C(st, it.iid)?.xPaid ?? 0; },
     get opps() { return E.alive(st).filter(i => i !== it.ctrl); },
@@ -317,6 +340,8 @@ function baseCtx(st, it) {
     hasCounters: c => Object.values((c && c.counters) || {}).some(v => v > 0),
     isModified: c => !!c && E.isModified(st, c),
     isArtifact: c => E.isArtifactNow(st, c),
+    canPay: cost => !!E.autoPay(st, it.ctrl, parseCost(cost), 0),
+    payCost: cost => { const pay = E.autoPay(st, it.ctrl, parseCost(cost), 0); if (!pay) return false; E.payManaPublic(st, it.ctrl, pay); return true; },
     canPayGeneric: n => { if (n <= 0) return true; const pay = E.autoPay(st, it.ctrl, { generic: n, W: 0, U: 0, B: 0, R: 0, G: 0, C: 0, X: 0 }, 0, 0); return !!(pay && !pay.short); },
     payGeneric: n => { if (n <= 0) return true; const pay = E.autoPay(st, it.ctrl, { generic: n, W: 0, U: 0, B: 0, R: 0, G: 0, C: 0, X: 0 }, 0, 0); if (!pay || pay.short) return false; E.payManaPublic(st, it.ctrl, pay); return true; },
     // a spell on the stack: an adventure cast as its adventure has the adventure's type and mana value
@@ -371,7 +396,7 @@ function runCtx(st, it, answers) {
     // ---- effects
     draw(p = me, n = 1) { if (n > 0) E.draw(st, p, n); },
     discard(p, iids) { if (!iids.length) return; E.log(st, p, `${E.pname(st, p)} discards ${iids.map(i => shortName(E.cname(st, i))).join(', ')}`, { auto: true }); for (const i of iids) E.move(st, i, 'graveyard'); },
-    gainLife(p, n) { if (n <= 0) return; E.gainLife(st, p, n); L(`${E.pname(st, p)} gains ${n} life → ${st.players[p].life}`, p); },
+    gainLife(p, n) { if (n <= 0) return; const b = st.players[p].life; E.gainLife(st, p, n); if (st.players[p].life > b) L(`${E.pname(st, p)} gains ${n} life → ${st.players[p].life}`, p); },
     loseLife(p, n) { if (n <= 0) return; E.lifeLoss(st, p, n); L(`${E.pname(st, p)} loses ${n} life → ${st.players[p].life}`, p); },
     damage(target, n, srcIid = it.iid) {
       if (n <= 0 || target == null) return 0;
@@ -381,14 +406,14 @@ function runCtx(st, it, answers) {
         const p = typeof target === 'number' ? target : target.id;
         if (st.preventAll?.[p] === st.turn.n) { L(`Damage to ${E.pname(st, p)} is prevented`); return 0; }
         E.lifeLoss(st, p, n); if (src) E.noteDamage(st, src, n, { player: p }); L(`${shortName(it.src)} deals ${n} damage to ${E.pname(st, p)} → ${st.players[p].life}`);
-        if (lifelink) E.gainLife(st, src.ctrl, n);
+        if (lifelink) E.lifelinkGain(st, src.ctrl, n);
         return n;
       }
       const c = target.iid ? target : C(st, target.id);
       if (!c || c.zone !== 'battlefield') return 0;
       const dealt = E.dealDamageToCreature(st, src || c, c, n); if (dealt && src) E.noteDamage(st, src, dealt, { iid: c.iid });
       if (dealt) L(`${shortName(it.src)} deals ${dealt} damage to ${shortName(E.cname(st, c.iid))}`);
-      if (dealt && lifelink) E.gainLife(st, src.ctrl, dealt);
+      if (dealt && lifelink) E.lifelinkGain(st, src.ctrl, dealt);
       return dealt;
     },
     counters(c, kinds) { const iid = c?.iid ?? c; return E.putCounters(st, iid, kinds, me); },
@@ -443,7 +468,7 @@ function runCtx(st, it, answers) {
     eot(c, mod) { const x = C(st, c?.iid ?? c); if (!x || x.zone !== 'battlefield') return; x.eot.push(mod); },
     pump(c, p, t, kw = []) { const x = C(st, c?.iid ?? c); if (!x || x.zone !== 'battlefield') return; x.eot.push({ p, t, kw }); L(`${shortName(E.cname(st, x.iid))} gets ${p >= 0 ? '+' : ''}${p}/${t >= 0 ? '+' : ''}${t}${kw.length ? ' and ' + kw.join(', ') : ''} until end of turn`); },
     grant(c, kw) { const x = C(st, c?.iid ?? c); if (!x || x.zone !== 'battlefield') return; x.eot.push({ kw }); L(`${shortName(E.cname(st, x.iid))} gains ${kw.map(k => k === 'unblockable' ? "can't be blocked" : k).join(', ')} until end of turn`); },
-    fight(a, b) { const A = C(st, a?.iid ?? a), B = C(st, b?.iid ?? b); if (!A || !B || A.zone !== 'battlefield' || B.zone !== 'battlefield') return; L(`${shortName(E.cname(st, A.iid))} fights ${shortName(E.cname(st, B.iid))}`); const pa = E.pt(st, A)[0], pb = E.pt(st, B)[0]; E.dealDamageToCreature(st, A, B, pa); E.dealDamageToCreature(st, B, A, pb); },
+    fight(a, b) { const A = C(st, a?.iid ?? a), B = C(st, b?.iid ?? b); if (!A || !B || A.zone !== 'battlefield' || B.zone !== 'battlefield') return; L(`${shortName(E.cname(st, A.iid))} fights ${shortName(E.cname(st, B.iid))}`); const pa = E.pt(st, A)[0], pb = E.pt(st, B)[0]; const la = E.kwOf(st, A).has('lifelink'), lb = E.kwOf(st, B).has('lifelink'); const da = E.dealDamageToCreature(st, A, B, pa), db = E.dealDamageToCreature(st, B, A, pb); if (da) E.noteDamage(st, A, da, { iid: B.iid }); if (db) E.noteDamage(st, B, db, { iid: A.iid }); if (la) E.lifelinkGain(st, A.ctrl, da); if (lb) E.lifelinkGain(st, B.ctrl, db); },
     token(name, n = 1, opts = {}) { const id = E.tokenIdByName(name, opts.hint); if (!id) { L(`(couldn't find a ${name} token)`); return []; } return E.createToken(st, opts.ctrl ?? me, id, n, opts); },
     investigate(p = me, n = 1) { return ctx.token('Clue', n, { ctrl: p }); },
     treasure(p = me, n = 1, opts = {}) { return ctx.token('Treasure', n, { ctrl: p, ...opts }); },

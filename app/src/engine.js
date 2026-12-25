@@ -178,6 +178,7 @@ export function move(st, iid, to, opts = {}) {
   if (c.token && from === 'battlefield' && to !== 'battlefield') { delete st.cards[iid]; return; }
   if (c.token && to !== 'battlefield' && to !== 'stack') { delete st.cards[iid]; return; }
   c.zone = to; c.revealed = false; c.zc = (c.zc || 0) + 1;
+  if (st.auto) { c.onAdventure = false; if (from === 'battlefield' && to !== 'battlefield' && !c.token && c.copyOf) { c.copyOf = null; c.copyExcept = null; c.copyEot = null; c.origCopyOf = null; } } // a card that was a copy is itself again
   if (to === 'battlefield') {
     c.enteredTurn = st.turn.n; c.monstrous = false; c.copyOf = opts.copyOf ?? (c.token ? c.copyOf : null); c.copyExcept = opts.copyExcept ?? (c.token ? c.copyExcept : null);
     c.ctrl = opts.ctrl ?? c.ctrl ?? c.owner; c.tapped = !!opts.tapped; c.sick = true; c.damage = 0; c.dt = false; c.eot = []; c.mods = c.mods || [];
@@ -377,8 +378,9 @@ function fireCard(st, c, ev, why, data) { const seen = new Set(); for (const tr 
 function fireAll(st, ev, filter, why, data) { for (const a of st.bf.slice()) { const e = C(st, a); if (!e || !filter(e)) continue; for (const tr of triggers(def(e))) if (tr.ev === ev) pushTrigger(st, e, tr, why, { data }); } }
 
 // ---------------- setup ----------------
+export const BOT_STYLES = ['timid', 'normal', 'aggressive']; // how a computer seat plays
 function setup(st, a) {
-  st.players = a.seats.map((s, i) => ({ uid: s.uid, name: s.name, deck: s.deck, commander: s.commander, ...(s.bot ? { bot: true } : {}), life: 40, poison: 0, cmdDmg: {}, lost: false, why: '', landDrops: 0, mull: 0, kept: false, pool: {}, monarch: false, emptyDraw: false, tax: {}, seat: i }));
+  st.players = a.seats.map((s, i) => ({ uid: s.uid, name: s.name, deck: s.deck, commander: s.commander, ...(s.bot ? { bot: true, style: BOT_STYLES.includes(s.style) ? s.style : 'normal' } : {}), life: 40, poison: 0, cmdDmg: {}, lost: false, why: '', landDrops: 0, mull: 0, kept: false, pool: {}, monarch: false, emptyDraw: false, tax: {}, seat: i }));
   st.z = {};
   st.players.forEach((p, i) => {
     st.z[i] = { library: [], hand: [], graveyard: [], exile: [], command: [] };
@@ -607,7 +609,7 @@ export function attackTaxFor(st, d) {
   return { n, src };
 }
 function declareAttackers(st, a) {
-  const atk = {};
+  const atk = {}; if (a.pay) payMana(st, a.p, a.pay);
   for (const [iid, def_] of Object.entries(a.attacks || {})) {
     const c = C(st, iid); if (!c || c.zone !== 'battlefield') continue;
     if (st.auto && st.bf.some(x => { const e = C(st, x); return e && e.attachedTo === iid && /can't attack or block/.test(def(e).text || ''); })) { log(st, a.p, `${shortName(cname(st, iid))} can't attack`, { auto: true }); continue; }
@@ -617,8 +619,9 @@ function declareAttackers(st, a) {
   }
   st.combat.attackers = atk; st.combat.declared = true;
   const ids = Object.keys(atk);
-  if (st.auto) for (const d of new Set(Object.values(atk).map(Number))) { const n = ids.filter(i => atk[i] === d).length; const t = attackTaxFor(st, d); if (n && t.n) log(st, a.p, `Attacking ${pname(st, d)} costs {${t.n}} per creature (${t.src.join(', ')}): pay {${t.n * n}} — tap that mana by hand`, { big: true }); }
+  if (st.auto) for (const d of new Set(Object.values(atk).map(Number))) { const n = ids.filter(i => atk[i] === d).length; const t = attackTaxFor(st, d); if (n && t.n && a.pay) log(st, a.p, `${pname(st, a.p)} pays to attack ${pname(st, d)} (${t.src.join(', ')})`, { auto: true }); else if (n && t.n) log(st, a.p, `Attacking ${pname(st, d)} costs {${t.n}} per creature (${t.src.join(', ')}): pay {${t.n * n}} — tap that mana by hand`, { big: true }); }
   if (!ids.length) { log(st, a.p, `${pname(st, a.p)} attacks with nothing`); return; }
+  if (st.auto) { const ds = [...new Set(Object.values(atk).map(Number))].filter(d => st.players[d]); st.players[a.p].hit = { ps: ds, turn: st.turn.n }; for (const d of ds) st.players[d].hitBy = { p: a.p, turn: st.turn.n }; } // used by the computer players
   const by = {}; ids.forEach(i => { (by[atk[i]] = by[atk[i]] || []).push(shortName(cname(st, i))); });
   log(st, a.p, `${pname(st, a.p)} attacks: ` + Object.entries(by).map(([d, l]) => `${l.join(', ')} → ${pname(st, +d)}`).join('; '));
   // attack triggers
@@ -668,6 +671,9 @@ export function lifeLoss(st, p, n, src) {
 }
 export function gainLife(st, p, n) { if (n <= 0) return; if (st.auto && st.bf.some(a => { const e = C(st, a); return e && e.ctrl !== p && def(e).name === 'Plague Drone' && !e.phased; })) { log(st, p, `Rot Fly: ${pname(st, p)} loses ${n} life instead of gaining it`, { auto: true }); lifeLoss(st, p, n); return; } st.players[p].life += n; st.lifeGained = st.lifeGained || {}; st.lifeGained[p] = (st.lifeGained[p] || 0) + n; for (const a of st.bf) { const e = C(st, a); if (e.ctrl === p) for (const tr of triggers(def(e))) if (tr.ev === 'gainLife') pushTrigger(st, e, tr, 'you gained life', { oncePerTurn: /once each turn/.test(tr.text) }); } }
 
+// life from lifelink, with a line in the log so nobody has to notice it on their own
+export function lifelinkGain(st, p, n) { if (n <= 0) return; const b = st.players[p].life; gainLife(st, p, n); const now = st.players[p].life; if (now > b) log(st, p, `${pname(st, p)} gains ${now - b} life (lifelink) → ${now}`, { auto: true }); }
+
 function combatDamage(st) {
   const cb = st.combat; if (!cb) return;
   if (st.auto && st.preventCombat === st.turn.n) { if (!cb.prevented) log(st, st.turn.active, 'All combat damage this turn is prevented', { auto: true }); cb.prevented = true; cb.fsDone = true; cb.needsRegular = false; cb.regDone = true; return; }
@@ -709,8 +715,8 @@ function combatDamage(st) {
     playerHits[S.ctrl] = playerHits[S.ctrl] || []; playerHits[S.ctrl].push([S, p, n]);
     st.hitsThisTurn = st.hitsThisTurn || []; st.hitsThisTurn.push({ src: S.iid, p, dragon: /Dragon/.test(def(S).type || '') || st.bf.some(x => C(st, x)?.attachedTo === S.iid && def(C(st, x)).name === 'Eye of Nidhogg') });
   }
-  for (const p in life) gainLife(st, +p, life[p]);
   log(st, st.turn.active, (pass === 'fs' ? 'First-strike damage: ' : 'Combat damage: ') + (lines.join('; ') || 'none'));
+  for (const p in life) lifelinkGain(st, +p, life[p]);
   if (st.auto) { const m = st.players.findIndex(x => x.monarch && !x.lost); const hit = m >= 0 && dmgPl.find(([S, p]) => p === m); if (hit && hit[0].ctrl !== m) { setMonarch(st, hit[0].ctrl); log(st, hit[0].ctrl, `${pname(st, hit[0].ctrl)} becomes the monarch (combat damage)`, { auto: true }); } }
   // combat damage triggers
   for (const [ctrl, hits] of Object.entries(playerHits)) {
@@ -795,9 +801,11 @@ export function resolveTop(st, answers) {
     log(st, it.ctrl, `${it.src ? shortName(it.src) + ': ' : ''}${it.kind === 'trigger' ? 'trigger' : 'ability'} resolves`);
     if (it.auto?.draw) draw(st, it.auto.who, it.auto.draw);
     if (it.equip && it.target && st.auto && protectedFrom(st, C(st, it.target), C(st, it.iid))) log(st, it.ctrl, `${shortName(cname(st, it.target))} has protection from ${protectionOf(st, C(st, it.target)).label}, so the equip does nothing`);
+    else if (it.equip && it.target && st.auto && C(st, it.target) && cantTarget(st, C(st, it.target), it.ctrl)) log(st, it.ctrl, `${shortName(cname(st, it.target))} can't be targeted, so the equip does nothing`);
     else if (it.equip && it.target && C(st, it.iid)?.zone === 'battlefield' && C(st, it.target)?.zone === 'battlefield') { C(st, it.iid).attachedTo = it.target; log(st, it.ctrl, `${shortName(cname(st, it.iid))} attached to ${shortName(cname(st, it.target))}`); }
   }
 }
+export function cantTarget(st, c, by) { const k = kwOf(st, c); return k.has('shroud') || (c.ctrl !== by && k.has('hexproof')); }
 export function noteResolved(st, it, auto) {
   st.resolved = (st.resolved || []).slice(-6);
   st.resolved.push({ seq: st.seq, id: it.id, kind: it.kind, ctrl: it.ctrl, src: it.src, label: it.label, text: it.text, x: it.x, targets: it.targets, iid: it.iid, why: it.why, auto: !!auto });
@@ -822,7 +830,7 @@ export function spellAway(st, it) {
   c.zone = 'stack';
   if (c.exileOnResolve) { c.exileOnResolve = false; move(st, c.iid, 'exile', { noCmdRedirect: true }); return; }
   if (c.shuffleOnResolve) { c.shuffleOnResolve = false; move(st, c.iid, 'library'); shuffleArr(st.z[c.owner].library, ((st.actSeed >>> 0) ^ Math.imul(st.seq + 7, 2654435761)) >>> 0); log(st, c.owner, `${shortName(def(c).name)} is shuffled into ${pname(st, c.owner)}'s library`, { auto: true }); return; }
-  if (it.adventure) { move(st, c.iid, 'exile'); c.onAdventure = true; }
+  if (it.adventure) { move(st, c.iid, 'exile'); c.onAdventure = c.zone === 'exile'; }
   else if (it.flashback || it.rebound === false) move(st, c.iid, 'exile', { noCmdRedirect: true });
   else if (it.rebound) { move(st, c.iid, 'exile'); c.rebound = true; }
   else move(st, c.iid, 'graveyard');
@@ -876,6 +884,7 @@ function payMana(st, p, pay) {
   const pool = st.players[p].pool;
   for (const k in pay.pool || {}) pool[k] = Math.max(0, (pool[k] || 0) - pay.pool[k]);
   if (pay.life) lifeLoss(st, p, pay.life);
+  for (const k in pay.left || {}) pool[k] = (pool[k] || 0) + pay.left[k]; // what the sources made beyond the cost
 }
 export function mill(st, p, n, quiet) {
   const lib = st.z[p].library; const names = [];
@@ -1019,6 +1028,7 @@ export function apply(st, a) {
       case 'forceResolve': if (st.stack.length && !st.decision && !A.pendingAnnounce(st)) { log(st, p, `${pname(st, p)} resolves the top of the stack`); resolveTop(st); } break;
       case 'removeStack': { const i = st.stack.findIndex(s => s.id === a.id); if (i >= 0) { const [it] = st.stack.splice(i, 1); st.passes = {}; if (it.kind === 'spell') { const c = C(st, it.iid); c.zone = 'stack'; move(st, it.iid, a.to || 'graveyard'); log(st, p, `${shortName(it.label || it.src)} is countered`); } else log(st, p, `${pname(st, p)} removes ${it.src ? shortName(it.src) + "'s " : ''}${it.kind} from the stack`); } break; }
       case 'cast': castSpell(st, a); break;
+      case 'botStyle': { const q = st.players[a.target]; if (q?.bot && BOT_STYLES.includes(a.style)) { q.style = a.style; log(st, p, `${q.name} now plays ${a.style}`); } break; }
       case 'playLand': {
         const c = C(st, a.iid); if (!c) break; st.players[p].landDrops++;
         const from = c.zone; move(st, a.iid, 'battlefield', { ctrl: p });
@@ -1045,12 +1055,12 @@ export function apply(st, a) {
         break;
       }
       case 'addMana': {
-        const c = C(st, a.iid); if (!c) break;
+        const c = C(st, a.iid); if (!c) break; if (a.pay) payMana(st, p, a.pay); // {1}, {T}: Add {G}{W}
         if (st.auto) artifactAbility(st, p, c);
         if (st.auto) luceaTap(st, p, c);
         if (st.auto && a.tap !== false && !c.tapped) manaExtras(st, p, c);
         if (a.tap !== false) c.tapped = true; if (a.sacrifice) move(st, a.iid, 'graveyard'); if (a.pain) lifeLoss(st, p, 1);
-        const pool = st.players[p].pool; pool[a.color] = (pool[a.color] || 0) + (a.amount || 1);
+        const pool = st.players[p].pool; if (Array.isArray(a.filter)) for (const k of a.filter) pool[k] = (pool[k] || 0) + 1; else pool[a.color] = (pool[a.color] || 0) + (a.amount || 1);
         if (st.auto && isLand(c)) for (const b of st.bf) { const e = C(st, b); if (e && e.ctrl === p && def(e).name === 'Caged Sun' && e.chosenColor === a.color) { pool[a.color] += 1; log(st, p, `Caged Sun adds an extra {${a.color}}`, { quiet: true }); } }
         if (st.auto) manaCreatureBonus(st, p, c);
         log(st, p, `${pname(st, p)} taps ${shortName(cname(st, a.iid))} for ${'{' + a.color + '}'.repeat(1)}${a.amount > 1 ? ' ×' + a.amount : ''}`, { quiet: true });
@@ -1117,8 +1127,8 @@ export function apply(st, a) {
       case 'poison': st.players[a.target].poison = Math.max(0, st.players[a.target].poison + a.delta); log(st, p, `${pname(st, a.target)} poison → ${st.players[a.target].poison}`); break;
       case 'cmdDmg': { const pl = st.players[a.target]; pl.cmdDmg[a.src] = Math.max(0, (pl.cmdDmg[a.src] || 0) + a.delta); if (a.delta > 0) lifeLoss(st, a.target, a.delta); else pl.life -= a.delta; log(st, p, `Commander damage to ${pl.name} from ${shortName(cname(st, a.src))}: ${pl.cmdDmg[a.src]}`); break; }
       case 'damage': {
-        if (a.toPlayer != null) { lifeLoss(st, a.toPlayer, a.n); const s = C(st, a.src); if (s && kwOf(st, s).has('lifelink')) gainLife(st, s.ctrl, a.n); log(st, p, `${a.src ? shortName(cname(st, a.src)) : pname(st, p)} deals ${a.n} damage to ${pname(st, a.toPlayer)}`); }
-        else { const t = C(st, a.iid); const s = C(st, a.src) || t; if (t) { const d = dealDamageToCreature(st, s, t, a.n); if (s && s !== t && d && kwOf(st, s).has('lifelink')) gainLife(st, s.ctrl, d); log(st, p, `${a.src ? shortName(cname(st, a.src)) : pname(st, p)} deals ${a.n} damage to ${shortName(cname(st, a.iid))}`); } }
+        if (a.toPlayer != null) { lifeLoss(st, a.toPlayer, a.n); const s = C(st, a.src); if (s && kwOf(st, s).has('lifelink')) lifelinkGain(st, s.ctrl, a.n); log(st, p, `${a.src ? shortName(cname(st, a.src)) : pname(st, p)} deals ${a.n} damage to ${pname(st, a.toPlayer)}`); }
+        else { const t = C(st, a.iid); const s = C(st, a.src) || t; if (t) { const d = dealDamageToCreature(st, s, t, a.n); if (s && s !== t && d && kwOf(st, s).has('lifelink')) lifelinkGain(st, s.ctrl, d); log(st, p, `${a.src ? shortName(cname(st, a.src)) : pname(st, p)} deals ${a.n} damage to ${shortName(cname(st, a.iid))}`); } }
         break;
       }
       case 'draw': draw(st, a.target ?? p, a.n || 1); break;
@@ -1245,6 +1255,9 @@ export function manaAbilitiesOf(st, c) {
   if (c.zone !== 'battlefield') return abs;
   if (!st.auto) return planeMana(st, c, abs);
   if (d.name === 'Sceptre of Eternal Glory') { const names = {}; for (const b of st.bf) { const e = C(st, b); if (e && e.ctrl === c.ctrl && isLand(e)) names[def(e).name] = (names[def(e).name] || 0) + 1; } if (!Object.values(names).some(n => n >= 3)) abs = abs.filter(a => (a.amount || 1) < 3); }
+  if (d.name === 'Temple of the False God' && st.bf.filter(b => { const x = C(st, b); return x && x.ctrl === c.ctrl && isLand(x); }).length < 5) abs = [];
+  if (d.name === 'Spire of Industry' && !st.bf.some(b => { const x = C(st, b); return x && x.ctrl === c.ctrl && isArtifactNow(st, x); })) abs = abs.filter(a => !a.pain);
+  if (st.bf.some(b => { const x = C(st, b); return x && x.attachedTo === c.iid && def(x).name === 'Summoning Materia'; })) abs = [...abs, { tap: true, colors: ['G'], amount: 1 }];
   if (isLand(c)) {
     const bf = st.bf.map(b => C(st, b)).filter(Boolean);
     if (bf.some(e => def(e).name === 'Toxicrene')) return [{ tap: true, colors: ANY.slice(), amount: 1 }]; // all lands: any color, and nothing else
@@ -1272,18 +1285,40 @@ export function manaSources(st, p) {
       if (!ab.tap) return;
       const colors = ab.identity ? cmdCi.slice() : ab.colors.slice();
       if (!colors.length) colors.push('C');
-      const amount = ab.amount || 1;
+      const amount = ab.amount ?? 1; if (amount <= 0) return; // no counters yet: no mana
       const ovg = st.auto && isLand(c) && st.bf.some(b => { const e = C(st, b); return e && e.attachedTo === c.iid && def(e).name === 'Overgrowth'; }); // tapping it also adds {G}{G}
-      out.push({ iid: a, k, colors, amount, ovg, sacrifice: ab.sacrifice, pain: ab.pain && false, painColored: ab.pain, mill: ab.mill, payGeneric: ab.payGeneric, land: isLand(c), name: d.name });
+      out.push({ iid: a, k, colors, amount, ovg, sacrifice: ab.sacrifice, pain: ab.pain && false, painColored: ab.pain, mill: ab.mill, payGeneric: ab.payGeneric, payHybrid: ab.payHybrid, outs: ab.outs, pair: ab.pair, land: isLand(c), cre: isCreature(st, c), name: d.name });
     });
   }
   return out;
 }
 
 // Greedy+backtracking: returns {sources:[{iid,color,sacrifice,pain,mill}], pool:{}} or null.
+const totalOf = o => ['W', 'U', 'B', 'R', 'G', 'C'].reduce((t, k) => t + (o[k] || 0), 0);
+// Note what the sources make beyond the cost, so it goes to the pool ({C} from Sol Ring paying {1}).
+function finishPay(cost, x, extra, r) {
+  const gen = cost.generic + cost.X * x + extra + r.sources.reduce((t, s) => t + (s.fg || 0), 0); const made = r.sources.reduce((t, s) => t + (s.amount || 1), 0) + totalOf(r.pool);
+  const over = made - totalOf(cost) - gen;
+  if (over > 0) { // which colors are left: colored needs first, then generic from {C} and the biggest piles
+    const have = { ...r.pool }; for (const s of r.sources) for (const k of s.filter || Array(s.amount || 1).fill(s.color)) have[k] = (have[k] || 0) + 1;
+    for (const k of ['W', 'U', 'B', 'R', 'G', 'C']) have[k] = (have[k] || 0) - (cost[k] || 0);
+    let g = gen; for (const s of r.sources) if (s.fc) { have[s.fc]--; g -= s.fg; } for (const k of ['C', 'W', 'U', 'B', 'R', 'G']) { const u = Math.min(Math.max(0, have[k]), k === 'C' ? g : 0); have[k] -= u; g -= u; }
+    while (g > 0) { const k = ['W', 'U', 'B', 'R', 'G'].sort((a, b) => have[b] - have[a])[0]; if (!(have[k] > 0)) break; have[k]--; g--; }
+    const left = Object.fromEntries(Object.entries(have).filter(([, v]) => v > 0)); if (Object.keys(left).length) r.left = left;
+  }
+  return r;
+}
 export function autoPay(st, p, cost, x = 0, extraGeneric = 0) {
-  const r = autoPayCore(st, p, cost, x, extraGeneric);
-  if (r || !st.auto) return r;
+  { const most = {}; let ovg = 0; for (const s of manaSources(st, p)) { most[s.iid] = Math.max(most[s.iid] || 0, s.amount - (s.payGeneric || 0)); if (s.ovg) ovg += 2; } if (Object.values(most).reduce((t, v) => t + v, 0) + ovg + totalOf(st.players[p].pool || {}) < totalOf(cost) + cost.generic + cost.X * x + extraGeneric) return null; } // can't possibly be enough
+  payTries = 0; const r = payPlain(st, p, cost, x, extraGeneric, 5); if (r) {
+    let best = finishPay(cost, x, extraGeneric, r); const over = totalOf(best.left || {});
+    if (over) for (const s of best.sources.filter(s => (s.amount || 1) - (s.fg || 0) <= over)) { // something may have been tapped for nothing: can it do without it?
+      const c = C(st, s.iid); c.tapped = true; let r2; try { payTries = 0; r2 = payPlain(st, p, cost, x, extraGeneric, 5); } finally { c.tapped = false; }
+      if (r2 && r2.sources.length < best.sources.length) { best = finishPay(cost, x, extraGeneric, r2); break; }
+    }
+    return best;
+  }
+  if (!st.auto) return null;
   // Overgrowth: if the plain sources aren't enough, tap each enchanted land up front and count its extra {G}{G}
   const ovg = manaSources(st, p).filter(s => s.ovg); if (!ovg.length) return null;
   const c2 = { W: cost.W, U: cost.U, B: cost.B, R: cost.R, G: cost.G, C: cost.C, X: 0, generic: cost.generic + cost.X * x + extraGeneric }; const forced = [];
@@ -1296,6 +1331,25 @@ export function autoPay(st, p, cost, x = 0, extraGeneric = 0) {
   const r2 = autoPayCore(st, p, c2, 0, 0, new Set(forced.map(f => f.iid)));
   return r2 ? { sources: [...forced, ...r2.sources], pool: r2.pool } : null;
 }
+// Ordinary sources first. If they can't do it, bring in ones that need mana themselves ({1}, {T}: Add {G}{W}), one at a time.
+let payTries = 0; // a limit on how many combinations of filter lands are tried, so an odd board can't freeze the page
+function payPlain(st, p, cost, x, extraGeneric, depth) {
+  if (++payTries > 600) return null;
+  const r = autoPayCore(st, p, cost, x, extraGeneric); if (r || !depth) return r;
+  const tried = new Set();
+  for (const f of manaSources(st, p).filter(s => s.payGeneric)) {
+    const sig = f.payGeneric + ':' + !!f.payHybrid + ':' + (f.pair || f.colors).join('') + ':' + f.amount + ':' + !!f.sacrifice; if (tried.has(sig)) continue; tried.add(sig); // another just like one that didn't help
+    const base = { W: cost.W, U: cost.U, B: cost.B, R: cost.R, G: cost.G, C: cost.C, X: 0, generic: cost.generic + cost.X * x + extraGeneric };
+    const makes = f.outs || (f.pair ? [f.pair] : f.colors.filter((k, i) => base[k] > 0 || i === 0).map(k => Array(f.amount).fill(k)));
+    for (const out of makes) for (const pc of f.payHybrid || [null]) {
+      const c2 = { ...base }; let g = c2.generic; for (const k of out) { if (c2[k] > 0) c2[k]--; else if (g > 0) g--; } c2.generic = g + (pc ? 0 : f.payGeneric); if (pc) c2[pc]++;
+      if (totalOf(c2) + c2.generic >= totalOf(base) + base.generic && !out.some(k => base[k] > 0)) continue; // it wouldn't help
+      const c = C(st, f.iid); c.tapped = true; let r2; try { r2 = payPlain(st, p, c2, 0, 0, depth - 1); } finally { c.tapped = false; }
+      if (r2) return { sources: [...r2.sources, { iid: f.iid, color: out[0], amount: out.length, filter: out, fg: f.payGeneric, ...(pc ? { fc: pc } : {}), sacrifice: f.sacrifice, pain: f.painColored && out[0] !== 'C', mill: f.mill }], pool: r2.pool };
+    }
+  }
+  return null;
+}
 function autoPayCore(st, p, cost, x = 0, extraGeneric = 0, exclude = null) {
   const need = { W: cost.W, U: cost.U, B: cost.B, R: cost.R, G: cost.G, C: cost.C, generic: cost.generic + cost.X * x + extraGeneric };
   const pool = { ...st.players[p].pool }; const usePool = {};
@@ -1304,7 +1358,7 @@ function autoPayCore(st, p, cost, x = 0, extraGeneric = 0, exclude = null) {
   let srcs = manaSources(st, p).filter(s => !s.payGeneric && !(exclude && exclude.has(s.iid)));
   // prefer: lands, fewer colors, non-sacrifice, non-pain
   const score = s => (s.land ? 0 : 10) + (s.sacrifice ? 50 : 0) + (s.mill ? 20 : 0) + s.colors.length + (s.painColored ? 3 : 0);
-  srcs.sort((a, b) => score(a) - score(b));
+  srcs.sort((a, b) => score(a) - score(b) || b.amount - a.amount);
   const used = new Set(); const pay = [];
   const colored = []; for (const k of ['W', 'U', 'B', 'R', 'G', 'C']) for (let i = 0; i < need[k]; i++) colored.push(k);
   // sort colored needs by scarcity
@@ -1314,24 +1368,26 @@ function autoPayCore(st, p, cost, x = 0, extraGeneric = 0, exclude = null) {
     const col = colored[i];
     for (const s of srcs) {
       if (used.has(s.iid) || !s.colors.includes(col)) continue;
-      used.add(s.iid); pay.push({ iid: s.iid, color: col, amount: s.amount, sacrifice: s.sacrifice, pain: s.painColored && col !== 'C', mill: s.mill });
+      used.add(s.iid); const entry = { iid: s.iid, color: col, amount: s.amount, sacrifice: s.sacrifice, pain: s.painColored && col !== 'C', mill: s.mill }; pay.push(entry);
       // multi-mana sources can cover additional same-colour needs
       let extra = s.amount - 1; let j = i + 1; const covered = [];
       while (extra > 0 && j < colored.length && colored[j] === col) { covered.push(j); extra--; j++; }
-      if (bt(j)) { pay[pay.length - 1].spare = extra; return true; }
+      if (bt(j)) { entry.spare = extra; return true; }
       used.delete(s.iid); pay.pop();
     }
     return false;
   }
   if (!bt(0)) return null;
-  let g = need.generic;
+  let g = need.generic; const forGen = s => score(s) + (s.cre ? 6 : 0) + (!s.land && !s.cre && !s.sacrifice && !s.mill && s.colors.every(k => k === 'C') ? -12 : 0); srcs = srcs.slice().sort((a, b) => forGen(a) - forGen(b) || b.amount - a.amount); const ci = DB.cards[st.players[p].commander]?.ci || []; // generic: colorless rocks first, creatures last
   for (const pp of pay) { const sp = pp.spare || 0; const u = Math.min(sp, g); g -= u; }
   for (const s of srcs) {
     if (g <= 0) break; if (used.has(s.iid)) continue;
-    used.add(s.iid); const col = s.colors.includes('C') ? 'C' : s.colors[0];
-    pay.push({ iid: s.iid, color: col, amount: s.amount, sacrifice: s.sacrifice, pain: s.painColored && col !== 'C', mill: s.mill }); g -= s.amount;
+    used.add(s.iid); const col = s.colors.includes('C') ? 'C' : s.colors.find(k => ci.includes(k)) || s.colors[0]; // what's left over should be a color it can use
+    pay.push({ iid: s.iid, color: col, amount: s.amount, sacrifice: s.sacrifice, pain: s.painColored && col !== 'C', mill: s.mill, gen: true }); g -= s.amount;
   }
   if (g > 0) return null;
+  let over = -g; for (const s of pay.filter(s => s.gen).sort((a, b) => a.amount - b.amount)) if (s.amount <= over) { over -= s.amount; pay.splice(pay.indexOf(s), 1); } // a later, bigger source made an earlier one unnecessary
+  pay.forEach(s => { delete s.gen; });
   return { sources: pay, pool: usePool };
 }
 
