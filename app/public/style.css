@@ -537,3 +537,4 @@ input.short { width: 62px; }
 .pl-name .pl-n { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .turninfo { min-width: 0; } .turninfo b { display: block; max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (max-width: 1500px) { .turninfo b { max-width: 220px; } }
+@media (max-width: 1400px) { .turninfo b { max-width: 190px; } }
