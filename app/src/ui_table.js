@@ -63,7 +63,7 @@ function useKeys(st, me) {
   useEffect(() => {
     const k = e => {
       if (/INPUT|TEXTAREA/.test(e.target.tagName) || ui.get().dialog) return;
-      if (e.key === ' ' || e.key === 'Enter') { if (G.state.stack.length && !G.state.passes[me]) { e.preventDefault(); send({ t: 'pass' }); } }
+      if (e.key === ' ' || e.key === 'Enter') { if (G.state.stack.length) { e.preventDefault(); if (!e.repeat && !G.state.passes[me] && !A.currentDecision(G.state)) send({ t: 'pass' }); } } // not while someone is choosing, and not when the key is held down
       if (e.key === 'z' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); doWalkBack(); }
       if (e.key === 'l') ui.set(s => ({ logOpen: !s.logOpen }));
     };

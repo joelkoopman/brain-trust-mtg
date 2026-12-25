@@ -152,6 +152,7 @@ There are also two special actions:
 **Computer players** (`bot.js`):
 
 - Exactly one browser drives the computers: the first human seat whose browser is present (`isBotDriver` in `store.js`).
+- The wait before a move (`PACE`) runs once per move. Other people's clicks don't restart it (`botDue`); when they did, someone pressing Space repeatedly could freeze the game.
 - If a computer's move doesn't change the game, it pauses and shows "Computer paused · Continue it".
 - An Undo while computers are playing also pauses them.
 - It follows must-attack and goad rules and uses the planar die.

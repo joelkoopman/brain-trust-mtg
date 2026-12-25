@@ -97,17 +97,20 @@ export class GameController {
       let m = null; try { m = botMove(st, p, this.botAvoid[p]); } catch (e) { console.error('computer move failed', e); this.pauseBots('The computer hit a problem and stopped. Do its move by hand, or press Continue it to let it try again.'); return; }
       if (!m) continue;
       const seq = st.seq;
+      // the pause before a move runs once per move: other people's clicks in the meantime don't start it over
+      const where = [st.turn.n, st.turn.step, st.stack.map(x => x.id), d ? [d.itemId, d.step, st.decision?.answers?.length] : null];
+      const k = JSON.stringify([where, p, m.a]); const now = Date.now(); if (this.botDue?.k !== k) this.botDue = { k, at: now + (PACE[m.kind] || 800) };
       this.botT = setTimeout(async () => {
         this.botT = null;
         if (this.closed || this.state.seq !== seq || this.meta?.botsPaused) return this.botTick();
-        const sig = this.botSig(); const where = [st.turn.n, st.turn.step, st.stack.map(x => x.id), d ? [d.itemId, d.step, st.decision?.answers?.length] : null];
+        this.botDue = null; const sig = this.botSig();
         let key; try { key = await this.send({ ...m.a, p, after: seq, bot: true }); } catch (e) { console.error('computer move not saved', e); if (!this.closed && !this.botT) this.botT = setTimeout(() => this.botTick(), 3000); return; }
         this.botLast = { key, p, a: m.a, sig };
         // the same move made over and over at the same point means it's stuck, even if the log keeps moving
-        const same = JSON.stringify([where, p, m.a]); this.botSame = this.botSame?.same === same ? { same, n: this.botSame.n + 1 } : { same, n: 1 };
+        this.botSame = this.botSame?.same === k ? { same: k, n: this.botSame.n + 1 } : { same: k, n: 1 };
         if (this.botSame.n >= 6 && !['pass', 'next'].includes(m.a.t)) { this.botSame = null; this.pauseBots('The computer got stuck and stopped. Do its move by hand, or press Continue it to let it try again.'); return; }
         if (this.lastAction()?.key === key) this.botCheckProgress();
-      }, PACE[m.kind] || 800);
+      }, Math.max(0, this.botDue.at - now));
       return;
     }
   }
