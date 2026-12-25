@@ -4,6 +4,7 @@ import { html, Modal, closeDialog, openDialog, pick, CardImg, manaText, richText
 import { ui, useStore } from './store.js';
 import { def, DB, isType, shortName, parseCost, activatedAbilities, manaAbilities, COLORS } from './cards.js';
 import * as E from './engine.js';
+import { payAbility } from './able.js';
 import * as A from './auto.js';
 import { ReportDialog } from './ui_report.js';
 
@@ -90,7 +91,7 @@ export function CastDialog({ iid, opts, sel: sel0 }) {
         ${tprob ? html`<div class="warn">${tprob} Normally you can't cast it.</div>` : ''}
         ${helpKind ? html`<div class="helpers"><div class="note">${helpKind === 'delve' ? 'Delve: click graveyard cards to exile. Each pays {1}.' : helpKind === 'convoke' ? 'Convoke: click creatures to tap. Each pays {1} or one mana of its color.' : 'Improvise: click artifacts to tap. Each pays {1}.'}</div><div class="helper-list">${helperOpts.map(h => html`<button class=${'chip' + (used.includes(h) ? ' on' : '')} onMouseEnter=${e => hover(e, { iid: h, c: s.cards[h], d: def(s.cards[h]) })} onMouseLeave=${() => unhover()} onClick=${() => setHelpers(used.includes(h) ? used.filter(x => x !== h) : [...used, h])}>${shortName(def(s.cards[h]).name)}</button>`)}</div></div>` : ''}
         ${!helpKind && /Escalate|additional cost|As an additional cost/.test(d.text || '') && !(s.auto && A.cardIsScripted(d.name)) ? html`<div class="note">This card has extra or alternative costs (escalate, discard…). Handle those by hand, then cast without auto-pay if needed.</div>` : ''}
-        <div class="paybox">${pay ? html`<div class="pay-ok">Will tap: ${pay.sources.map(sx => html`<span class="chip">${shortName(def(s.cards[sx.iid]).name)}<small>${sx.color}${sx.sacrifice ? ' · sac' : ''}${sx.pain ? ' · 1 dmg' : ''}</small></span>`)}${Object.values(pay.pool || {}).some(v => v) ? html`<span class="chip">mana pool</span>` : ''}${!pay.sources.length && !Object.values(pay.pool || {}).some(v => v) ? 'nothing (free)' : ''}</div>` : html`<div class="warn">Not enough untapped mana sources for this cost.</div>`}</div>
+        <div class="paybox">${pay ? html`<div class="pay-ok">Will tap: ${pay.sources.map(sx => html`<span class="chip">${shortName(def(s.cards[sx.iid]).name)}<small>${sx.filter ? sx.filter.join('') : sx.color}${sx.sacrifice ? ' · sac' : ''}${sx.pain ? ' · 1 dmg' : ''}</small></span>`)}${Object.values(pay.pool || {}).some(v => v) ? html`<span class="chip">mana pool</span>` : ''}${!pay.sources.length && !Object.values(pay.pool || {}).some(v => v) ? 'nothing (free)' : ''}</div>` : html`<div class="warn">Not enough untapped mana sources for this cost.</div>`}</div>
         ${s.auto && A.castIsScripted(d.name, d) ? html`<div class="note auto-note">Automatic: after you cast it, the site asks for any modes and targets, then does what the card says.</div>` : html`<div class="targets">${targets.length ? html`Targets: ${targets.map(t => html`<span class="chip">${tgtName(t)}</span>`)}` : ''}<button class="btn small" onClick=${chooseTargets}>${targets.length ? 'Change targets' : 'Choose targets (optional)'}</button></div>`}
         <div class="oracle">${richText(face ? face.oracle_text : d.text)}</div>
       </div>
@@ -128,7 +129,7 @@ export async function activate(c, ab, opts = {}) {
   const base = { t: 'activate', iid: c.iid, text: ab.text, tap: /\{T\}/.test(costStr), sacrifice: sacSelf, removeCounter: removeCtr, ...(ab.via ? { via: ab.via } : {}) };
   if (ab.keyword === 'Equip') {
     const legendOnly = /^Equip legendary/.test(ab.text || '');
-    const r = await pick({ prompt: `Equip ${shortName(d.name)} to which ${legendOnly ? 'legendary ' : ''}creature?`, filter: (k, id) => k === 'card' && s.cards[id]?.zone === 'battlefield' && E.isCreature(s, s.cards[id]) && s.cards[id].ctrl === p && (!legendOnly || /Legendary/.test(def(s.cards[id]).type || '')) });
+    const r = await pick({ prompt: `Equip ${shortName(d.name)} to which ${legendOnly ? 'legendary ' : ''}creature?`, filter: (k, id) => k === 'card' && s.cards[id]?.zone === 'battlefield' && E.isCreature(s, s.cards[id]) && s.cards[id].ctrl === p && !(s.auto && E.cantTarget(s, s.cards[id], p)) && (!legendOnly || /Legendary/.test(def(s.cards[id]).type || '')) });
     if (!r?.length) return;
     const pay = E.autoPay(s, p, E.equipCost(s, p, c, r[0].id, pc), 0);
     return send({ ...base, tap: false, equip: true, target: r[0].id, pay: pay || undefined });
@@ -139,7 +140,7 @@ export async function activate(c, ab, opts = {}) {
     return send({ ...base, tap: false, crewWith: r.map(x => x.id) });
   }
   if (['Ninjutsu', 'Unearth', 'Flashback', 'Foretell'].includes(ab.keyword) || /cycling$/i.test(ab.keyword || '')) return keywordAbility(c, ab.keyword, ab.cost);
-  const pay = manaPart ? E.autoPay(s, p, pc, pc.X ? 0 : 0) : { sources: [], pool: {} };
+  const pay = payAbility(s, p, c, ab);
   const go = (withPay) => { const act = { ...base, pay: withPay && pay ? { ...pay, life } : (life ? { life } : undefined) }; send(exileSelf ? { t: 'batch', acts: [act, { t: 'move', iids: [c.iid], to: 'exile', verb: 'exiles' }] } : act); };
   if (!pay || pc.X || extraNote) {
     openDialog('confirm', { title: 'Activate ' + shortName(d.name), text: html`<div><div class="oracle">${richText(ab.text)}</div>${!pay ? html`<div class="warn">Not enough untapped mana for ${manaText(manaPart)}.</div>` : ''}${pc.X ? html`<div class="note">X costs: tap the extra sources by hand.</div>` : ''}${extraNote ? html`<div class="note">${extraNote}</div>` : ''}</div>`, ok: pay ? 'Pay & activate' : 'Activate anyway', onOk: () => go(!!pay) });
@@ -149,12 +150,17 @@ const escRe = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 export function tapForMana(c) {
   const s = st(); const p = me(); const d = def(c);
-  const abs = E.manaAbilitiesOf(s, c).filter(a => a.tap);
+  const abs = E.manaAbilitiesOf(s, c).filter(a => a.tap && (a.amount ?? 1) > 0);
   const cmdCi = DB.cards[s.players[p].commander]?.ci || [];
   const opts = [];
-  abs.forEach(ab => { const cols = ab.identity ? cmdCi : ab.colors.length ? ab.colors : ['C']; cols.forEach(col => opts.push({ col, ab })); });
+  abs.forEach(ab => { if (ab.payGeneric) return; const cols = ab.identity ? cmdCi : ab.colors.length ? ab.colors : ['C']; cols.forEach(col => opts.push({ col, ab })); });
   const uniq = []; const seen = new Set(); for (const o of opts) { const k = o.col + (o.ab.pain && o.col !== 'C' ? 'p' : ''); if (!seen.has(k)) { seen.add(k); uniq.push(o); } }
   const fire = o => send({ t: 'addMana', iid: c.iid, color: o.col, amount: o.ab.amount || 1, sacrifice: o.ab.sacrifice, pain: o.ab.pain && o.col !== 'C' });
+  // {1}, {T}: Add {G}{W} and the like: the site pays the first part from your other sources
+  const filt = abs.filter(a => a.payGeneric).flatMap(ab => { c.tapped = true; let pay = null; try { for (const k of ab.payHybrid || [null]) { pay = E.autoPay(s, p, parseCost(k ? `{${k}}` : `{${ab.payGeneric}}`), 0); if (pay) break; } } finally { c.tapped = false; } return (ab.outs || (ab.pair ? [ab.pair] : (ab.identity ? cmdCi : ab.colors).map(k => Array(ab.amount || 1).fill(k)))).map(out => ({ out, pay, cost: ab.payHybrid ? `{${ab.payHybrid.join('/')}}` : `{${ab.payGeneric}}`, sac: ab.sacrifice })); });
+  const fireF = f => send({ t: 'addMana', iid: c.iid, color: f.out[0], amount: f.out.length, filter: f.out, pay: f.pay, sacrifice: f.sac });
+  if (filt.length) { if (!uniq.length && filt.length === 1 && filt[0].pay) return fireF(filt[0]); return openDialog('choice', { title: 'Tap ' + shortName(d.name) + ' for…', choices: [...uniq.map(o => ({ label: html`${manaText('{' + o.col + '}')}`, onClick: () => fire(o) })), ...filt.map(f => ({ label: html`Pay ${manaText(f.cost)}: ${manaText(f.out.map(k => '{' + k + '}').join(''))}${f.pay ? '' : ' (nothing to pay it with)'}`, onClick: () => f.pay && fireF(f) }))] }); }
+  if (!uniq.length) return ui.set({ toast: { text: `${shortName(d.name)} can't make mana right now`, ts: Date.now() } });
   if (uniq.length === 1) return fire(uniq[0]);
   openDialog('choice', { title: 'Tap ' + shortName(d.name) + ' for…', choices: uniq.map(o => ({ label: html`${manaText('{' + o.col + '}')}${o.ab.amount > 1 ? ' ×' + o.ab.amount : ''}${o.ab.pain && o.col !== 'C' ? ' (1 damage to you)' : ''}`, onClick: () => fire(o) })) });
 }

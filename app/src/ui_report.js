@@ -32,10 +32,10 @@ export function ReportDialog({ g, seat }) {
   const [state, setState] = useState('idle');
   const submit = async () => {
     setState('sending');
-    ui_hide(true);
+    ui_hide(true); const line = document.querySelector('.tipline'); if (line) line.style.visibility = 'hidden'; // private to this player
     await new Promise(r => setTimeout(r, 250));
     const img = shot ? await screenshot() : null;
-    ui_hide(false);
+    ui_hide(false); if (line) line.style.visibility = '';
     const st = g.state;
     const rep = {
       ts: Date.now(), gameId: g.id, gameName: g.meta?.name || '', by: st.players[seat]?.name || net.me()?.name || '?', seat,

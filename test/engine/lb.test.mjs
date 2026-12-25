@@ -29,7 +29,7 @@ function equip(g, p, eq, target, which = /^Equip/) { const ab = CARDS.activatedA
   const a = put(g, BOB, 'Gyre Sage'), b = put(g, CAT, 'Baleful Strix'), c = put(g, BOB, 'Generous Patron'); for (const i of [a, b]) g.st.cards[i].tapped = true;
   const lb2 = toHand(g, ANN, "Cloud's Limit Break") ; }
 { const g = G(); const a = put(g, BOB, 'Gyre Sage'), b = put(g, CAT, 'Baleful Strix'), c = put(g, BOB, 'Generous Patron'); for (const i of [a, b]) g.st.cards[i].tapped = true;
-  cast(g, ANN, "Cloud's Limit Break"); resolveAll(g, [{ mode: [2] }]); check('limit break: omnislash kills only tapped', zone(g, a) === 'graveyard' && zone(g, b) === 'graveyard' && zone(g, c) === 'battlefield'); }
+  cast(g, ANN, "Cloud's Limit Break"); g.st.players[ANN].pool = { W: 1, C: 3 }; resolveAll(g, [{ mode: [2] }]); check('limit break: omnislash kills only tapped', zone(g, a) === 'graveyard' && zone(g, b) === 'graveyard' && zone(g, c) === 'battlefield'); }
 // 5 Elena
 { const g = G(); const ring = toGy(g, ANN, 'Sol Ring'); const el = cast(g, ANN, 'Elena, Turk Recruit'); resolveAll(g, [tgt(ring)]); check('elena: sol ring back', zone(g, ring) === 'hand'); cast(g, ANN, ring); resolveAll(g); check('elena: historic cast → counter', ctr(g, el) === 1, ctr(g, el)); }
 // 6 Heidegger, 7 Helitrooper, 8 SOLDIER program

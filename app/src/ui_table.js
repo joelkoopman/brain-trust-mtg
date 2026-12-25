@@ -11,6 +11,8 @@ import { JudgePanel } from './ui_judge.js';
 import { DecisionPanel, decisionClick, isLegalTarget, isChosenTarget, autoTag } from './ui_auto.js';
 import * as A from './auto.js';
 import { KwKeyButton } from './ui_kw.js';
+import { canPlayNow, canActivate } from './able.js';
+import { TipLine, setTips } from './ui_tips.js';
 
 let G = null;
 const send = a => G.send(a);
@@ -34,6 +36,7 @@ export function GameView({ g, onLeave }) {
         <div class=${'opps n' + seatOrder.length}>${seatOrder.map(i => html`<${Seat} st=${st} i=${i} me=${me} compact />`)}</div>
         ${st.planes?.cur ? html`<${PlaneBar} st=${st} me=${me} />` : ''}
         <div class="mine"><${Seat} st=${st} i=${mySeatIdx} me=${me} /></div>
+        ${me >= 0 && !st.players[me].lost && !st.over ? html`<${TipLine} g=${g} st=${st} me=${me} />` : ''}
       </div>
       <${StackPanel} st=${st} me=${me} />
       <${CombatBar} st=${st} me=${me} />
@@ -60,7 +63,7 @@ function useKeys(st, me) {
   useEffect(() => {
     const k = e => {
       if (/INPUT|TEXTAREA/.test(e.target.tagName) || ui.get().dialog) return;
-      if (e.key === ' ' || e.key === 'Enter') { if (G.state.stack.length && !G.state.passes[me]) { e.preventDefault(); send({ t: 'pass' }); } }
+      if (e.key === ' ' || e.key === 'Enter') { if (G.state.stack.length) { e.preventDefault(); if (!e.repeat && !G.state.passes[me] && !A.currentDecision(G.state)) send({ t: 'pass' }); } } // not while someone is choosing, and not when the key is held down
       if (e.key === 'z' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); doWalkBack(); }
       if (e.key === 'l') ui.set(s => ({ logOpen: !s.logOpen }));
     };
@@ -139,6 +142,8 @@ function TopBar({ st, me, meta, onLeave }) {
     { label: (u.sound ? 'Turn sound off' : 'Turn sound on'), onClick: () => { localStorage.setItem('bt-sound', u.sound ? '0' : '1'); ui.set({ sound: !u.sound }); } },
     { label: (u.logOpen ? 'Hide' : 'Show') + ' game log', onClick: () => ui.set({ logOpen: !u.logOpen }) },
     G.hasBots() && !st.over ? { label: meta?.botsPaused ? 'Let the computer continue' : 'Pause the computer', onClick: () => meta?.botsPaused ? G.resumeBots() : G.pauseBots('Paused from the menu.') } : null,
+    G.hasBots() && !st.over ? { label: 'Computer style…', sub: st.players.flatMap((p, i) => !p.bot || p.lost ? [] : ['timid', 'normal', 'aggressive'].map(k => ({ label: `${p.name}: ${STYLE_LABEL[k]}${(p.style || 'normal') === k ? ' ✓' : ''}`, onClick: () => send({ t: 'botStyle', target: i, style: k }) }))) } : null,
+    { label: u.tips === false ? 'Turn tips on' : 'Turn tips off', hint: 'Private hints by your hand', onClick: () => setTips(u.tips === false) },
     net.isLocal() ? { label: 'Play as…', sub: st.players.map((p, i) => p.bot ? null : ({ label: p.name, onClick: () => ui.set({ hotseat: i }) })).filter(Boolean) } : null,
     { label: 'Back to lobby', onClick: onLeave },
   ];
@@ -146,7 +151,7 @@ function TopBar({ st, me, meta, onLeave }) {
   return html`<header class="topbar">
     <div class="tb-left">
       <button class="iconbtn" title="Back to lobby" onClick=${onLeave}>‹</button>
-      <div class="turninfo"><small>${meta?.name || ''}${st.auto ? html` <span class="tag auto" title="Card automation is on for this table">auto</span>` : ''}</small><b>${st.phase === 'mulligan' ? html`Opening hands · <span style=${{ color: SEAT_COLORS[st.first ?? active] }}>${st.players[st.first ?? active]?.name} goes first</span>` : html`Turn ${st.turn.n || '–'} · <span style=${{ color: SEAT_COLORS[active] }}>${mine ? 'Your turn' : (st.players[active]?.name || '') + "'s turn"}</span>`}</b></div>
+      <div class="turninfo"><small>${meta?.name || ''}${st.auto ? html` <span class="tag auto" title="Card automation is on for this table">auto</span>` : ''}</small><b>${st.phase === 'mulligan' ? html`Opening hands · <span style=${{ color: SEAT_COLORS[st.first ?? active] }}>${st.players[st.first ?? active]?.name} goes first</span>` : html`Turn ${st.turn.n || '–'} · <span style=${{ color: SEAT_COLORS[active] }}>${mine ? 'Your turn' : (st.players[active]?.name || '').replace(/ \(CPU( \d)?\)$/, '$1') + "'s turn"}</span>`}</b></div>
     </div>
     <nav class="phases">${PHASE_GROUPS.map(([lbl, steps]) => html`<div class=${'pg' + (steps.includes(step) ? ' cur' : '')}>
       <span class="pg-l">${lbl}</span><div class="pg-steps">${steps.map(s => html`<button class=${'step' + (s === step ? ' on' : '') + (E.STEPS.indexOf(s) < E.STEPS.indexOf(step) ? ' past' : '')} disabled=${!mine || E.STEPS.indexOf(s) <= E.STEPS.indexOf(step)} onClick=${() => jump(s)} title=${E.STEP_LABEL[s]}><span class="sl">${E.STEP_LABEL[s]}</span><span class="ss">${STEP_SHORT[s] || E.STEP_LABEL[s]}</span></button>`)}</div></div>`)}</nav>
@@ -223,6 +228,17 @@ function PlaneBar({ st, me }) {
   </div>`;
 }
 
+// "+5" or "−3" floats up beside a life total whenever it changes, so gains from lifelink and the like don't slip by
+function LifeFlash({ life }) {
+  const was = useRef(life); const [d, setD] = useState(null);
+  useLayoutEffect(() => {
+    const n = life - was.current; was.current = life; if (!n) return;
+    setD(x => ({ n: (x && Date.now() - x.t < 700 ? x.n : 0) + n, t: Date.now() }));
+  }, [life]);
+  useEffect(() => { if (!d) return; const t = setTimeout(() => setD(null), 2600); return () => clearTimeout(t); }, [d]);
+  return d && d.n ? html`<span class=${'life-flash ' + (d.n > 0 ? 'up' : 'down')} key=${d.t}>${d.n > 0 ? '+' + d.n : '−' + -d.n}</span>` : null;
+}
+const STYLE_LABEL = { timid: 'Timid', normal: 'Normal', aggressive: 'Aggressive' };
 function Seat({ st, i, me, compact }) {
   const p = st.players[i]; const z = st.z[i];
   const accent = DECK_ACCENT[p.deck] || '#888';
@@ -241,9 +257,9 @@ function Seat({ st, i, me, compact }) {
   const pinged = Object.values(ui.get().pings || {}).some(x => x.player === i && Date.now() - x.ts < 6000);
   return html`<section class=${'seat' + (compact ? ' compact' : ' me') + (isActive ? ' active' : '') + (p.lost ? ' out' : '')} style=${{ '--accent': accent, '--seat': SEAT_COLORS[i] }}>
     <div class=${'plate' + (isPicked('player', i) || isChosenTarget('player', i) ? ' picked' : '') + (isLegalTarget('player', i) ? ' legal-tgt' : '') + (pinged ? ' pinged' : '')} data-seat=${i} onClick=${plateClick}>
-      <div class="pl-name"><i class="dot" style=${{ background: SEAT_COLORS[i] }}></i>${p.name}${p.monarch ? html`<span class="crown" title="Monarch">♛</span>` : ''}${isActive ? html`<span class="turnflag">turn</span>` : ''}</div>
-      <div class="pl-deck">${p.deck} · ${shortName(p.commander)}</div>
-      <div class="pl-life" onClick=${e => { e.stopPropagation(); if (pickClick('player', i)) return; openDialog('life', { target: i }); }}><b>${p.life}</b><small>life</small></div>
+      <div class="pl-name"><i class="dot" style=${{ background: SEAT_COLORS[i] }}></i><span class="pl-n" title=${p.name}>${p.bot ? p.name.replace(/ \(CPU( \d)?\)$/, '$1') : p.name}</span>${p.monarch ? html`<span class="crown" title="Monarch">♛</span>` : ''}${isActive ? html`<span class="turnflag">turn</span>` : ''}</div>
+      <div class="pl-deck" title=${(p.bot ? 'Computer player, ' + (p.style || 'normal') + ' style · ' : '') + p.deck}>${p.bot ? html`<b class="bot-style">CPU, ${(p.style || 'normal')}</b> · ` : ''}${p.deck} · ${shortName(p.commander)}</div>
+      <div class="pl-life" onClick=${e => { e.stopPropagation(); if (pickClick('player', i)) return; openDialog('life', { target: i }); }}><b>${p.life}</b><small>life</small><${LifeFlash} life=${p.life} /></div>
       <div class="pl-quick" onClick=${e => e.stopPropagation()}><button onClick=${() => send({ t: 'life', target: i, delta: -1 })}>−</button><button onClick=${() => send({ t: 'life', target: i, delta: 1 })}>+</button></div>
       ${p.poison ? html`<div class="pl-tag poison">☠ ${p.poison}</div>` : ''}
       ${Object.entries(p.cmdDmg).filter(([, v]) => v > 0).map(([src, v]) => html`<div class=${'pl-tag cmd' + (v >= 15 ? ' hot' : '')} title="Commander damage taken">★ ${shortName(def(st.cards[src] || { name: '?' })?.name || '?')} ${v}/21</div>`)}
@@ -292,10 +308,11 @@ function Row({ cards, st, me, hosts, size, cls, group }) {
     const dp = mineRow ? dragProps(okey, cards.map(x => x.iid), c.iid, ids) : {};
     return html`<div class=${'host' + (att.length ? ' has-att' : '') + (ui.get().dropOver === c.iid ? ' drop-over' : '')} style=${{ '--att': att.length }} key=${c.iid} ...${dp}>
       ${att.map((a, k) => html`<div class="att" style=${{ '--k': k }}><${Card} st=${st} c=${a} size=${size} onClick=${(e, x) => onCardClick(e, x, st, me)} extraClass=${[(isPicked('card', a.iid) || isChosenTarget('card', a.iid)) && 'picked', isLegalTarget('card', a.iid) && 'legal-tgt'].filter(Boolean).join(' ')} /></div>`)}
-      <${Card} st=${st} c=${c} size=${size} group=${n} label=${label} onClick=${(e, x) => onCardClick(e, x, st, me, ids)} extraClass=${[(isPicked('card', c.iid) || isChosenTarget('card', c.iid)) && 'picked', isLegalTarget('card', c.iid) && 'legal-tgt', isAttackPick(c) && 'atk-pick', isBlockPick(c) && 'blk-pick', ui.get().pendingBlocker === c.iid && 'blk-pending', c.ctrl === me && canActivate(st, me, c) && 'can-act'].filter(Boolean).join(' ')} />
+      <${Card} st=${st} c=${c} size=${size} group=${n} label=${label} onClick=${(e, x) => onCardClick(e, x, st, me, ids)} extraClass=${[(isPicked('card', c.iid) || isChosenTarget('card', c.iid)) && 'picked', isLegalTarget('card', c.iid) && 'legal-tgt', isAttackPick(c) && 'atk-pick', isBlockPick(c) && 'blk-pick', ui.get().pendingBlocker === c.iid && 'blk-pending', c.ctrl === me && canActivate(st, me, c) && 'can-act', isTip(c.iid) && 'tip-card'].filter(Boolean).join(' ')} />
     </div>`;
   })}</div>`;
 }
+const isTip = iid => (ui.get().tipCards || []).includes(iid);
 const isAttackPick = c => ui.get().attack[c.iid] != null;
 const isBlockPick = c => ui.get().block[c.iid] != null;
 function pendingLabel(st, c, me) {
@@ -469,7 +486,7 @@ function Hand({ st, me }) {
   const ids = applyOrder(st.z[me].hand, 'hand');
   const n = ids.length;
   return html`<div class="hand"><div class="hand-cards" style=${{ '--n': n }}>
-    ${ids.map((iid, k) => html`<div class=${'hslot' + (ui.get().dropOver === iid ? ' drop-over' : '')} style=${{ '--k': k }} key=${iid} ...${dragProps('hand', ids, iid)}><${Card} st=${st} c=${st.cards[iid]} size="l" onClick=${(e, c) => onCardClick(e, c, st, me)} extraClass=${[isPicked('card', iid) && 'picked', canPlayNow(st, me, st.cards[iid]) && 'playable'].filter(Boolean).join(' ')} />${st.cards[iid].miracleDraw === st.turn.n ? html`<span class="miracle-badge" title="You drew this first this turn: Cast → Miracle casts it for its miracle cost">Miracle!</span>` : ''}</div>`)}
+    ${ids.map((iid, k) => html`<div class=${'hslot' + (ui.get().dropOver === iid ? ' drop-over' : '')} style=${{ '--k': k }} key=${iid} ...${dragProps('hand', ids, iid)}><${Card} st=${st} c=${st.cards[iid]} size="l" onClick=${(e, c) => onCardClick(e, c, st, me)} extraClass=${[isPicked('card', iid) && 'picked', canPlayNow(st, me, st.cards[iid]) && 'playable', isTip(iid) && 'tip-card'].filter(Boolean).join(' ')} />${st.cards[iid].miracleDraw === st.turn.n ? html`<span class="miracle-badge" title="You drew this first this turn: Cast → Miracle casts it for its miracle cost">Miracle!</span>` : ''}</div>`)}
     ${!n ? html`<div class="hand-empty">No cards in hand</div>` : ''}
   </div><div class="hand-count"><${KwKeyButton} />${n} in hand · ${st.z[me].library.length} in library<small>Drag cards to rearrange</small></div></div>`;
 }
@@ -552,7 +569,7 @@ function CombatBar({ st, me }) {
     const menaceWarn = mine.filter(a => E.kwOf(st, st.cards[a]).has('menace') && nb(a) === 1);
     const sixWarn = mine.filter(a => /can't be blocked except by six or more creatures/.test(def(st.cards[a]).text || '') && nb(a) > 0 && nb(a) < 6);
     return html`<div class="combatbar block">
-      <b>You're being attacked by ${mine.length}</b><span>${u.pendingBlocker ? `Now click the attacker ${shortName(def(st.cards[u.pendingBlocker]).name)} blocks` : 'Click one of your untapped creatures, then the attacker it blocks.'}</span>
+      <b>${mine.length} attacker${mine.length === 1 ? '' : 's'} coming at you</b><span>${!st.bf.some(i => { const c = st.cards[i]; return c.ctrl === me && E.isCreature(st, c) && !c.tapped; }) ? 'You have no untapped creatures to block with.' : u.pendingBlocker ? `Now click the attacker ${shortName(def(st.cards[u.pendingBlocker]).name)} blocks` : 'Click one of your untapped creatures, then the attacker it blocks.'}</span>
       ${menaceWarn.length ? html`<span class="tag warn">Menace needs 2+ blockers</span>` : ''}${sixWarn.length ? html`<span class="tag warn">${shortName(def(st.cards[sixWarn[0]]).name)} needs 6+ blockers</span>` : ''}
       <button class="btn" onClick=${() => send({ t: 'declareBlockers', blocks: {} })}>No blocks</button>
       <button class="btn primary" disabled=${!n || (st.auto && (menaceWarn.length || sixWarn.length))} title=${st.auto && menaceWarn.length ? 'A creature with menace needs two or more blockers' : st.auto && sixWarn.length ? "It can't be blocked except by six or more creatures" : ''} onClick=${() => { const go = () => { send({ t: 'declareBlockers', blocks: u.block }); ui.set({ block: {} }); }; if (menaceWarn.length) return openDialog('confirm', { title: 'Block anyway?', text: 'A creature with menace can only be blocked by two or more creatures.', ok: 'Block anyway', onOk: go }); go(); }}>Block with ${n}</button>
@@ -666,30 +683,4 @@ function GameOver({ st, onLeave }) {
     <p class="hint">Recorded in your records. Called it by mistake? Walk it back from the top bar.</p>
     <div class="actions center"><button class="btn" onClick=${() => setHide(true)}>Look at the board</button><button class="btn" onClick=${() => doWalkBack()}>↶ Walk back</button><button class="btn primary" onClick=${onLeave}>Back to lobby</button></div>
   </div></div>`;
-}
-
-// ---------------------------------------------------------------- what can I do right now
-export function canPlayNow(st, p, c) {
-  if (!c || st.phase !== 'play' || st.over || st.players[p]?.lost) return false;
-  const d = def(c);
-  const myMain = st.turn.active === p && ['main1', 'main2'].includes(st.turn.step) && !st.stack.length;
-  if (isType(d, 'Land')) return c.zone === 'hand' && myMain && st.players[p].landDrops < E.landLimit(st, p);
-  const instantish = /Instant/.test(d.type || '') || (d.kw || []).includes('Flash') || (E.planeName(st) === 'Akoum' && /Enchantment/.test(d.type || ''));
-  if (!instantish && !myMain) return false;
-  try { return !!E.autoPay(st, p, E.spellCost(st, p, c), 0); } catch { return false; }
-}
-export function canActivate(st, p, c) {
-  if (st.phase !== 'play' || st.over) return false;
-  const d = def(c);
-  const myMain = st.turn.active === p && ['main1', 'main2'].includes(st.turn.step) && !st.stack.length;
-  for (const ab of [...activatedAbilities(d), ...E.borrowedAbilities(st, c)]) {
-    if (ab.mana || ['Ninjutsu', 'Mountaincycling', 'Plainscycling', 'Basic landcycling', 'Foretell', 'Flashback', 'Unearth', 'Crew'].includes(ab.keyword)) continue;
-    const cost = ab.cost || '';
-    if (/\{T\}/.test(cost) && (c.tapped || (E.isCreature(st, c) && c.sick && !E.kwOf(st, c).has('haste')))) continue;
-    if ((ab.keyword === 'Equip' || /Activate only as a sorcery/.test(ab.text)) && !myMain) continue;
-    if (ab.keyword === 'Equip' && c.attachedTo) continue;
-    const mana = (cost.match(/\{[^T}][^}]*\}/g) || []).join('');
-    try { if (!mana || E.autoPay(st, p, parseCost(mana), 0)) return true; } catch { }
-  }
-  return false;
 }

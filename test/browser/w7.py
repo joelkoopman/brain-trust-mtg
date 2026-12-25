@@ -45,7 +45,7 @@ async def main():
         await pg.wait_for_timeout(300)
     P('turn', await t.st("st.turn.n"), 'life', await life(t))
     await t.shot('w7_board_cpu')
-    cpu_lines = [l for l in await t.log(400) if 'Computer' in l]
+    cpu_lines = [l for l in await t.log(400) if 'CPU' in l]
     P('computer log lines', len(cpu_lines)); P('\n'.join(cpu_lines[:40]))
     await check(t, 'Computers kept their hands and took turns', len(cpu_lines) > 15)
     # undo pauses the computer
