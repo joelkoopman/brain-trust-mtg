@@ -280,13 +280,13 @@ Nothing deploys automatically. The site folder on DreamHost holds plain copies o
 
 The database rules are not part of the upload. They're only changed in the Firebase console. If they change, update `firebase/database.rules.json`.
 
-**Live right now:** build `mxtl6fam` (main `05fcc29`). SHA-256 prefixes:
+**Live right now:** build `my295uxo` (December 24, 2026). SHA-256 prefixes:
 
 | File | Hash |
 |---|---|
-| index.html | `8fb7ac4f5279` |
-| app.js | `a9c45e16d3f3` |
-| style.css | `15846492e081` |
+| index.html | `8746833dbf92` |
+| app.js | `28c2e4c55b39` |
+| style.css | `96bb0b6a600d` |
 | carddb.json | `5181961f5d8d` |
 
 ---
